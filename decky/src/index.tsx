@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from "react";
 
 type Game = {id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
-type Library = {paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
+type PendingPair = {id: string; server: string};
+type Library = {pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
 type Shortcut = {name: string; exe: string; directory: string; options: string; appid?: number};
 type Job = {id: string; gid: string; account: string; action: string; state: string; message: string};
 const request = callable<[Record<string, unknown>], unknown>("request");
@@ -104,7 +105,10 @@ function Panel() {
   const [lib,setLib] = useState<Library>();
   const [gid,select] = useState("");
   const [server,setServer] = useState("");
-  const [key,setKey] = useState("");
+  const [hosts,setHosts] = useState<string[]>([]);
+  const [manual,setManual] = useState(false);
+  const [pending,setPending] = useState<PendingPair|null>(null);
+  const [scanning,setScanning] = useState(false);
   const [pairing,setPairing] = useState(false);
   const [confirm,setConfirm] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -115,6 +119,7 @@ function Panel() {
   async function refresh() {
     const data = await rpc<Library>("catalog");
     setLib(data);
+    setPending(data.pendingPair || null);
     setServer(previous=>previous || data.server);
     select(previous=>data.games.some(g=>g.id===previous) ? previous : data.games[0]?.id || "");
   }
@@ -143,6 +148,54 @@ function Panel() {
     void poll(true);
     return () => {active=false; window.clearTimeout(timer);};
   },[]);
+  const choosing = !!lib && (!lib.paired || pairing || !!pending);
+  useEffect(() => {
+    if (!choosing || pending) return;
+    let active = true;
+    let timer: number;
+    async function scan() {
+      setScanning(true);
+      try {
+        const found = await rpc<string[]>("discover_hosts");
+        if (active) setHosts(found);
+      } catch (error) {
+        if (active) setMessage(String(error));
+      } finally {
+        if (active) {
+          setScanning(false);
+          timer = window.setTimeout(scan, 10000);
+        }
+      }
+    }
+    void scan();
+    return () => { active=false; window.clearTimeout(timer); };
+  },[choosing,pending?.id]);
+  useEffect(() => {
+    if (!pending) return;
+    const id = pending.id;
+    let active = true;
+    let timer: number;
+    async function check() {
+      try {
+        const state = await rpc<string>("pair_status",{id});
+        if (!active) return;
+        if (state !== "pending") {
+          setPending(null);
+          setPairing(false);
+          setMessage(state === "approved" ? "Deck paired." : state === "denied" ? "Pairing declined." : "Pairing expired. Select your server to try again.");
+          await refresh();
+          return;
+        }
+        setMessage("");
+      } catch(error) { if (active) setMessage(String(error)); }
+      if (active) timer = window.setTimeout(check,2500);
+    }
+    void check();
+    return () => {active=false; window.clearTimeout(timer);};
+  },[pending?.id]);
+  const pairHost = async (url: string) => {
+    setPending(await rpc<PendingPair>("pair_request",{server:url}));
+  };
   const disabled=busy || !!job;
   const btn=(title: string, fn: ()=>Promise<unknown>, unavailable=false) =>
     <PanelSectionRow><ButtonItem layout="below" disabled={disabled || unavailable} onClick={()=>void act(fn)}>{title}</ButtonItem></PanelSectionRow>;
@@ -152,18 +205,23 @@ function Panel() {
       {job && <PanelSectionRow>{job.action} · {job.message}</PanelSectionRow>}
       {message && <PanelSectionRow>{message}</PanelSectionRow>}
       {lib?.message && <PanelSectionRow>Offline · {lib.message}</PanelSectionRow>}
-      {(!lib?.paired || pairing) ? <>
-        <PanelSectionRow><TextField label="Server URL" value={server} placeholder="http://192.168.1.20:48960" onChange={e=>setServer(e.target.value)} /></PanelSectionRow>
-        {btn("Find server",async()=>setServer(await rpc<string>("discover")))}
-        <PanelSectionRow><TextField label="Pairing key" value={key} bIsPassword onChange={e=>setKey(e.target.value)} /></PanelSectionRow>
-        {btn("Connect",async()=>{await rpc("pair",{server,key});setKey("");setPairing(false);await refresh();},!server || !key)}
+      {pending ? <>
+        <PanelSectionRow>Match code {pending.id.slice(0,6).toUpperCase()} on the Home Arcade library page at {pending.server}, then choose Approve device.</PanelSectionRow>
+        {btn("Cancel request",async()=>{await rpc("pair_cancel");setPending(null);setPairing(false);await refresh();})}
+      </> : choosing ? <>
+        <PanelSectionRow>{hosts.length ? "Choose your Home Arcade server" : scanning ? "Looking for servers on your LAN…" : "No server found. Searching again shortly."}</PanelSectionRow>
+        {hosts.map(url=><div key={url}>{btn("Pair with " + url.replace(/^https?:\/\//, ""),()=>pairHost(url))}</div>)}
+        {manual ? <>
+          <PanelSectionRow><TextField label="Server URL" value={server} placeholder="http://192.168.1.20:48960" onChange={e=>setServer(e.target.value)} /></PanelSectionRow>
+          {btn("Request pairing",()=>pairHost(server),!server)}
+        </> : btn("Enter address manually",async()=>setManual(true))}
         {lib?.paired && btn("Cancel",async()=>setPairing(false))}
-      </> : <>
+      </> : lib?.paired ? <>
         {btn("Refresh library",refresh)}
         {btn("Server settings",async()=>setPairing(true))}
-      </>}
+      </> : null}
     </PanelSection>
-    {lib?.paired && !pairing && <PanelSection title="Game library">
+    {lib?.paired && !choosing && <PanelSection title="Game library">
       {lib.games.length ? <PanelSectionRow><DropdownItem label="Game" selectedOption={gid} disabled={disabled}
         rgOptions={lib.games.map(g=>({data:g.id,label:g.name}))}
         onChange={option=>{select(option.data);setConfirm(false);}} /></PanelSectionRow> :

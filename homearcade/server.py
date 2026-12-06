@@ -29,6 +29,7 @@ from PIL import Image
 from waitress import serve
 
 from . import metadata, runtimes, updates
+from .pairing import Pairing
 from .common import advertise, digest, inside, relative
 
 
@@ -65,6 +66,9 @@ def create_app(roots, state, token):
         ).fetchone()[0]
         con.commit()
 
+    pairing = Pairing(db)
+    app.register_blueprint(pairing.routes())
+
     def rows(sql, *args):
         with closing(sqlite3.connect(db)) as con:
             con.row_factory = sqlite3.Row
@@ -84,12 +88,18 @@ def create_app(roots, state, token):
         if not ip_address(request.remote_addr).is_private:
             abort(403)
         if request.path.startswith("/api/"):
+            auth_header = request.headers.get("Authorization", "")
             if not hmac.compare_digest(
-                request.headers.get("Authorization", "").encode(),
-                ("Bearer " + token).encode(),
+                auth_header.encode(), ("Bearer " + token).encode()
+            ) and not (
+                auth_header.startswith("Bearer ")
+                and pairing.authorized(auth_header[7:])
             ):
                 abort(401)
-        elif request.method == "POST":
+        elif request.method == "POST" and request.endpoint not in {
+            "pairing.begin",
+            "pairing.status",
+        }:
             csrf = session.get("csrf")
             if not csrf or request.form.get("csrf") != csrf:
                 abort(403)
@@ -100,7 +110,7 @@ def create_app(roots, state, token):
 
     @app.after_request
     def private_pages(response):
-        if request.endpoint == "settings":
+        if request.endpoint in {"settings", "pairing.listing"}:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -140,6 +150,7 @@ def create_app(roots, state, token):
             job=job,
             error=error,
             pairing=token,
+            requests=pairing.pending(),
         )
 
     def catalog():
@@ -281,7 +292,9 @@ def create_app(roots, state, token):
 
     @app.get("/")
     def index():
-        return render_template("index.html", games=catalog(), roots=roots)
+        return render_template(
+            "index.html", games=catalog(), roots=roots, requests=pairing.pending()
+        )
 
     @app.route("/edit/", defaults={"gid": None}, methods=["GET", "POST"])
     @app.route("/edit/<gid>", methods=["GET", "POST"])

@@ -5,6 +5,7 @@ import re
 import socket
 import tempfile
 import threading
+import time
 from ipaddress import ip_address
 from pathlib import Path
 
@@ -92,3 +93,39 @@ def discover():
         if signature != DISCOVERY or not 0 < int(port) <= 65535:
             raise ValueError("Unexpected discovery response")
         return f"http://{addr[0]}:{int(port)}"
+
+
+def discover_hosts():
+    """Collect all responding IPv4 LAN servers during one short broadcast window."""
+    import psutil
+
+    broadcasts = {"255.255.255.255"}
+    for addresses in psutil.net_if_addrs().values():
+        broadcasts.update(
+            a.broadcast for a in addresses if a.family == socket.AF_INET and a.broadcast
+        )
+    hosts = set()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for address in broadcasts:
+            try:
+                sock.sendto(DISCOVERY, (address, PORT))
+            except OSError:
+                continue
+        deadline = time.monotonic() + 1.5
+        while (remaining := deadline - time.monotonic()) > 0:
+            sock.settimeout(remaining)
+            try:
+                data, (address, _) = sock.recvfrom(256)
+            except socket.timeout:
+                break
+            parts = data.split()
+            if (
+                len(parts) == 2
+                and parts[0] == DISCOVERY
+                and parts[1].isdigit()
+                and 0 < int(parts[1]) <= 65535
+                and ip_address(address).is_private
+            ):
+                hosts.add(f"http://{address}:{int(parts[1])}")
+    return sorted(hosts)

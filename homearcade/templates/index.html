@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block body %}
+<div id="pair-requests">{% include "pair_requests.html" %}</div><script defer src="/static/pair-requests.js"></script>
 <section class="hero"><h1>Game library</h1><p>{{games|length}} {{'game' if games|length==1 else 'games'}} in your collection</p><a class="button" href="/edit/">＋ Add game</a></section>
 <div class="sectionhead"><h2>Collection</h2><a href="/clients">Install the client ↗</a></div>
 {% if games %}<div class="grid">{% for g in games %}<a class="tile" href="/edit/{{g.id}}">

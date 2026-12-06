@@ -1,5 +1,9 @@
 """JSON commands used by the Decky backend through the bundled Linux client."""
 
+import hashlib
+import secrets
+import socket
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -7,7 +11,7 @@ import requests
 from filelock import FileLock
 
 from . import client, steam
-from .common import discover, read_json, write_json
+from .common import discover_hosts, read_json, write_json
 
 
 def catalog(c):
@@ -70,6 +74,88 @@ def catalog(c):
     }
 
 
+def public_pair(pending):
+    if pending:
+        return {k: pending[k] for k in ("id", "server")}
+    return None
+
+
+def pair_device(action, request, c, pending_file):
+    with FileLock(str(pending_file) + ".lock"):
+        pending = read_json(pending_file)
+        if pending and pending["expires"] <= time.time():
+            pending_file.unlink(missing_ok=True)
+            pending = None
+        if action == "pair_cancel":
+            if pending:
+                try:
+                    requests.post(
+                        pending["server"] + "/pair/" + pending["id"] + "/status",
+                        params={"cancel": "1"},
+                        headers={"Authorization": "Bearer " + pending["key"]},
+                        timeout=3,
+                        allow_redirects=False,
+                    )
+                except requests.RequestException:
+                    pass  # An unreachable host will expire the outstanding request.
+            pending_file.unlink(missing_ok=True)
+            return True
+        if action == "pair_request":
+            url = request["server"].strip().rstrip("/")
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username
+                or parsed.query
+                or parsed.fragment
+                or parsed.path
+            ):
+                raise ValueError("Enter the server's LAN URL.")
+            if pending and pending["server"] == url:
+                return public_pair(pending)
+            key = "deck_" + secrets.token_hex(32)
+            response = requests.post(
+                url + "/pair/request",
+                json={
+                    "device": socket.gethostname()[:80] or "Steam Deck",
+                    "proof": hashlib.sha256(key.encode()).hexdigest(),
+                },
+                timeout=5,
+                allow_redirects=False,
+            )
+            if response.status_code in (404, 403, 405):
+                raise ValueError(
+                    "Update the Home Arcade server to v0.1.6 or later to approve devices."
+                )
+            response.raise_for_status()
+            data = response.json()
+            pending = {
+                "server": url,
+                "key": key,
+                "id": data["id"],
+                "expires": time.time() + data["expires_in"],
+            }
+            write_json(pending_file, pending)
+            return public_pair(pending)
+        if not pending or pending["id"] != request["id"]:
+            return "expired"
+        response = requests.post(
+            pending["server"] + "/pair/" + pending["id"] + "/status",
+            headers={"Authorization": "Bearer " + pending["key"]},
+            timeout=5,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        status = response.json()["status"]
+        if status == "approved":
+            c.config.update(server=pending["server"], key=pending["key"])
+            write_json(client.HOME / "settings.json", c.config)
+        if status in {"approved", "expired", "denied"}:
+            pending_file.unlink(missing_ok=True)
+        return status
+
+
 def dispatch(request):
     action = request["action"]
     c = client.Client()
@@ -86,25 +172,21 @@ def dispatch(request):
             "Switch to the Steam account selected in Home Arcade settings."
         )
     c.config["account"] = account
-    if action == "discover":
-        return discover()
-    if action == "pair":
-        url = request["server"].strip().rstrip("/")
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme not in ("http", "https")
-            or not parsed.hostname
-            or parsed.username
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("Enter the server's LAN URL.")
-        c.config.update(server=url, key=request["key"].strip())
-        c.api("GET", "/api/games")
-        write_json(client.HOME / "settings.json", c.config)
-        return True
+    if action == "discover_hosts":
+        return discover_hosts()
+    pending_file = client.HOME / f"deck-pair-{account}.json"
     if action == "catalog":
-        return catalog(c)
+        result = catalog(c)
+        pending = read_json(pending_file)
+        result["pendingPair"] = (
+            public_pair(pending)
+            if pending and pending["expires"] > time.time()
+            else None
+        )
+        return result
+    if action in {"pair_request", "pair_status", "pair_cancel"}:
+        pending_file.parent.mkdir(parents=True, exist_ok=True)
+        return pair_device(action, request, c, pending_file)
     gid = request["gid"]
     state = c.state(gid)
     if action in ("install", "update"):

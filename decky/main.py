@@ -93,8 +93,10 @@ class Plugin:
     async def request(self, payload):
         if payload.get("action") not in {
             "catalog",
-            "discover",
-            "pair",
+            "discover_hosts",
+            "pair_request",
+            "pair_status",
+            "pair_cancel",
             "shortcut",
             "attach",
             "ready",

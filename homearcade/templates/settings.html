@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% block title %}Server settings{% endblock %}{% block body %}
 <div class="pagehead"><h1>Server settings</h1></div><div class="stack">
+<div id="pair-requests">{% include "pair_requests.html" %}</div><script defer src="/static/pair-requests.js"></script>
 <section class="panel"><h2>Server updates</h2><p>Installed {{current}}{% if tag %} · Latest release <a href="https://github.com/TwoToneEddy/Home-Arcade/releases/tag/{{tag}}">{{tag}}</a>{% endif %}</p>
 {% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}
 {% if job.message %}<p role="status">{{job.message}}</p>{% endif %}

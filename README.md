@@ -24,7 +24,7 @@ From that directory, run:
 docker compose up -d --wait
 ```
 
-Open `http://192.168.1.20:48960` using the server's LAN address. The library opens directly. Anyone on the trusted LAN who can reach the server can manage games, saves and server updates. **Settings → Client pairing** shows the key for Windows, Bazzite and Decky clients. Existing client pairings survive upgrades. Use the web UI over your trusted LAN.
+Open `http://192.168.1.20:48960` using the server's LAN address. The library opens directly. Anyone on the trusted LAN who can reach the server can manage games, saves and server updates. **Settings → Client pairing** shows the key for desktop clients. Existing client pairings survive upgrades. Use the web UI over your trusted LAN.
 
 The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts read-only at `/library`. The named `server-data` volume holds your client pairing key, catalog, artwork and saves.
 
@@ -122,10 +122,12 @@ Use **Refresh** to see published updates. **Install update** transfers changed g
 
 ## Install in Gaming Mode with Decky Loader
 
-On a Bazzite x86-64 device with Decky Loader installed:
+On a Steam Deck or Bazzite x86-64 device with Decky Loader installed:
 
 1. Open the Quick Access menu → Decky → Settings. Enable **Developer mode**, open **Developer**, and choose **Install Plugin from URL**. Enter `http://<server-ip>:48960/clients/decky/download`. Alternatively, download **HomeArcade-Decky.zip** from **Get the app** or the GitHub Release and choose **Install Plugin from ZIP File**.
-2. Open **Home Arcade** in Quick Access. Choose **Find server**, enter the server pairing key, and choose **Connect**. The ZIP includes its own client. If the desktop client is already paired on this account, the plugin uses its settings and installs.
+2. Open **Home Arcade** in Quick Access. It automatically scans the LAN. Tap **Pair with** beside your server. On your phone or computer, open the Home Arcade server library page, match the displayed code and tap **Approve device**. The Deck connects automatically. Requests expire after three minutes. If discovery is blocked, **Enter address manually** uses the same approval flow. An already paired Deck skips setup.
+
+   For an existing installation, update the server first, then install the new Decky ZIP over the existing plugin using step 1. The new flow requires v0.1.6 or later on both sides.
 3. Select a game and choose **Install game**. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
 4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. If interrupted after the files finish, use **Finish Steam setup** or **Finish removing** in the panel.
 
@@ -133,11 +135,11 @@ The plugin uses the current Steam account and the same default game folder as th
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.5` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.6` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.5
-git push origin v0.1.5
+git tag v0.1.6
+git push origin v0.1.6
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

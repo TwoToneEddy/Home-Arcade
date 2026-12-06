@@ -1,0 +1,6 @@
+{% if requests %}<section class="panel"><h2>Device pairing</h2>
+{% for device in requests %}<form method="post" action="/pair/{{device.id}}/decision">
+<p><strong>{{device.device}}</strong> · {{device.address}}</p><p>Match the code on your Deck: <strong>{{device.id[:6]|upper}}</strong></p>
+<input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="page" value="{{'settings' if request.endpoint=='settings' else 'index'}}">
+<div class="settings-actions"><button name="decision" value="approved">Approve device</button><button class="secondary" name="decision" value="denied">Decline</button></div>
+</form>{% endfor %}</section>{% endif %}

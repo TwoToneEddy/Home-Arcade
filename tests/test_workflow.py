@@ -259,6 +259,56 @@ class LibraryWorkflow(unittest.TestCase):
         )
         self.assertEqual(save.read_bytes(), b"next checkpoint")
 
+    def test_deck_approval_and_rejection(self):
+        from homearcade.decky import dispatch
+
+        def call(action, **kwargs):
+            return dispatch(dict(action=action, account="10", **kwargs))
+
+        server = self.c.config["server"]
+        for choice in ("denied", "cancelled", "expired", "approved"):
+            with self.subTest(choice=choice):
+                pending = call("pair_request", server=server)
+                rid = pending["id"]
+                self.assertEqual(call("catalog")["pendingPair"], pending)
+                self.assertEqual(call("pair_request", server=server), pending)
+                self.assertEqual(call("pair_status", id=rid), "pending")
+                self.assertIn(rid[:6].upper().encode(), self.admin.get("/").data)
+                self.assertIn(rid.encode(), self.admin.get("/pair/requests").data)
+                key = read_json(self.home / "deck-pair-10.json")["key"]
+                headers = {"Authorization": "Bearer " + key}
+                self.assertEqual(
+                    self.admin.get("/api/games", headers=headers).status_code, 401
+                )
+                decision = f"/pair/{rid}/decision"
+                self.assertEqual(
+                    self.admin.post(
+                        decision, data={"decision": "approved"}
+                    ).status_code,
+                    403,
+                )
+                if choice == "cancelled":
+                    call("pair_cancel")
+                elif choice == "expired":
+                    import time
+
+                    with patch(
+                        "homearcade.pairing.time", return_value=time.time() + 200
+                    ):
+                        self.assertEqual(call("pair_status", id=rid), "expired")
+                else:
+                    self.admin.post(
+                        decision, data={"decision": choice, "csrf": self.csrf}
+                    )
+                    self.assertEqual(call("pair_status", id=rid), choice)
+                self.assertIsNone(call("catalog")["pendingPair"])
+                self.assertEqual(
+                    self.admin.get("/api/games", headers=headers).status_code,
+                    200 if choice == "approved" else 401,
+                )
+        self.assertTrue(call("catalog")["paired"])
+        self.assertEqual(call("catalog")["games"][0]["name"], "Example")
+
     def test_live_steam_install_update_and_uninstall(self):
         from homearcade.common import write_json
         from homearcade.decky import dispatch
