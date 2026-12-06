@@ -98,7 +98,11 @@ Choose **Publish version** after changing source files, settings or artwork. Pub
 
 ### Import a ZIP or TAR
 
-In **Add game → Import a ZIP or TAR archive**, choose **Browse server archives** or select a file from the device running your browser. Browser uploads transfer in 8 MiB chunks. The server browser uses the library by default. To browse a different server directory, set `IMPORTS="/mnt/storage/data/downloads"` in the Compose `.env` and run `docker compose up -d --wait`. Compose mounts that directory read-only at `/imports`. A native server can set `HOMEARCADE_IMPORTS` to the source directory.
+In **Add game → Import a ZIP or TAR archive**, choose **Browse server archives** or select a file from the device running your browser. Browser uploads transfer in 8 MiB chunks. The server browser starts in the library by default.
+
+To browse across disks on the Docker host, set `IMPORTS="/"` in the Compose installation’s `.env` and run `docker compose up -d --wait`. Reopen **Browse server archives** and navigate from the host root, for example through **mnt → storage → data**. This gives the container a read-only view of the host filesystem. Anyone who can use the server UI can browse directories and import supported archives readable by container UID 10001. To limit browsing to your storage disk, use `IMPORTS="/mnt/storage"` instead. `LIBRARY` still controls where games are extracted.
+
+A native server can set `HOMEARCADE_IMPORTS` to a source directory separate from its state directory.
 
 Check the new destination folder and executable, paste the game's SteamGridDB link in **Find a game**, and check the artwork preview. Choose **Publish version** to extract the archive and add the entry to the catalog for all clients. ZIP, TAR, TAR.GZ, TAR.BZ2 and TAR.XZ are supported. The folder name must be unused. Failed imports leave existing games and the source archive intact.
 
