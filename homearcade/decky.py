@@ -1,5 +1,6 @@
 """JSON commands used by the Decky backend through the bundled Linux client."""
 
+import base64
 import hashlib
 import secrets
 import socket
@@ -55,7 +56,8 @@ def catalog(c):
             installed=True,
             path=str(c.install_path(g["id"], local)),
             update=item["revision"] != g["revision"],
-            pending=local.get("steam_pending", False),
+            pending=local.get("steam_pending", False)
+            or local.get("shortcut_format") != 2,
             appid=local.get("steam_id") or steam.managed_appid(c.config, g["id"]),
         )
     removals = []
@@ -217,12 +219,11 @@ def dispatch(request):
         if not local:
             raise ValueError("Install the game first.")
         if action == "shortcut":
-            exe, *options = steam.launcher_command("play", gid)
+            spec = steam.shortcut_fields(local["game"], Path(local["path"]))
             return {
                 "name": local["game"]["name"],
-                "exe": exe,
-                "options": " ".join(options),
-                "directory": local["path"],
+                **spec,
+                "windows": local["game"].get("runtime", "windows") == "windows",
                 "appid": local.get("steam_id") or steam.managed_appid(c.config, gid),
             }
         if action == "attach":
@@ -234,11 +235,26 @@ def dispatch(request):
             local.update(steam_id=appid, steam_pending=True)
             write_json(record, local)
             steam.write_grid(grid, appid, local["game"], Path(local["path"]))
-            return str(grid / f"{appid}_icon.png")
+            return {
+                "icon": str(grid / f"{appid}_icon.png"),
+                "position": (grid / f"{appid}.json").read_text(encoding="utf-8"),
+            }
+        if action == "grid_image":
+            suffix = {
+                "cover": "p",
+                "banner": "_hero",
+                "logo": "_logo",
+                "header": "",
+                "icon": "_icon",
+            }[request["slot"]]
+            appid = local["steam_id"]
+            path = steam.profile(c.config) / "grid" / f"{appid}{suffix}.png"
+            return base64.b64encode(path.read_bytes()).decode("ascii")
         if action == "ready":
             if local.get("steam_id") != request["appid"]:
                 raise ValueError("Steam shortcut changed. Refresh and retry.")
             local["steam_pending"] = False
+            local["shortcut_format"] = 2
             write_json(record, local)
             (state / "steam-removal.json").unlink(missing_ok=True)
             return True

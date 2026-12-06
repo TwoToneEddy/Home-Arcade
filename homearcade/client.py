@@ -11,7 +11,7 @@ from urllib.parse import quote
 import requests
 from filelock import FileLock, Timeout
 
-from . import steam, runtimes
+from . import runtimes, steam
 from .common import digest, discover, inside, read_json, write_json
 from .sync import directories, synchronize
 
@@ -200,6 +200,7 @@ class Client:
                         record["steam_id"] = old["steam_id"]
                 else:
                     steam.shortcut(self.config, game, dest)
+                    record["shortcut_format"] = 2
                 write_json(state / "installed.json", record)
             finally:
                 self.recover(state)
@@ -242,7 +243,18 @@ class Client:
                 # A reinstall must hydrate the last server snapshot again.
                 (state / "sync.json").unlink(missing_ok=True)
 
-    def play(self, gid):
+    def repair_shortcut(self, gid):
+        state = self.state(gid)
+        with FileLock(state / "operation.lock", timeout=0):
+            self.recover(state)
+            local = read_json(state / "installed.json")
+            if not local:
+                raise ValueError("Install the game first.")
+            steam.shortcut(self.config, local["game"], Path(local["path"]))
+            local.update(shortcut_format=2, steam_pending=False)
+            write_json(state / "installed.json", local)
+
+    def play(self, gid, steam_command=None):
         state = self.state(gid)
         with FileLock(state / "operation.lock", timeout=0):
             self.recover(state)
@@ -263,6 +275,20 @@ class Client:
             try:
                 if game.get("runtime", "windows") != "windows":
                     return runtimes.play(game, dest)
+                if steam_command:
+                    exe = inside(dest, game["exe"])
+                    if (
+                        os.name == "nt"
+                        or Path(steam_command[0]).resolve() != exe.resolve()
+                    ):
+                        env = runtimes.host_environment()
+                        if os.name != "nt":
+                            prefix = state / "compatdata"
+                            prefix.mkdir(exist_ok=True)
+                            env["STEAM_COMPAT_DATA_PATH"] = str(prefix)
+                        return subprocess.run(
+                            [*steam_command, *game["args"]], cwd=exe.parent, env=env
+                        ).returncode
                 return steam.run_exe(
                     self.config, state, dest, game["exe"], game["args"]
                 )
@@ -297,13 +323,16 @@ def retry(gid):
 
 
 def main():
+    if sys.argv[1:2] == ["steam-play"] and len(sys.argv) >= 4:
+        raise SystemExit(Client().play(sys.argv[2], sys.argv[3:]))
     parser = argparse.ArgumentParser()
     parser.add_argument("command", nargs="?", choices=["play", "retry", "decky"])
     parser.add_argument("game", nargs="?")
     args = parser.parse_args()
     if args.command == "decky":
-        from .decky import dispatch
         import json
+
+        from .decky import dispatch
 
         result = dispatch(json.load(sys.stdin))
         print("HOMEARCADE_RESULT " + json.dumps(result), flush=True)

@@ -464,6 +464,7 @@ class Library(QWidget):
         self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.more)
         self.menu.addAction("Play installed version", lambda: self.act("Play"))
+        self.menu.addAction("Repair Steam shortcut and artwork", lambda: self.act("Repair Steam shortcut"))
         self.menu.addAction("Download in full", lambda: self.act("Full download"))
         self.menu.addAction("Uninstall game", lambda: self.act("Uninstall"))
         self.more.setMenu(self.menu)
@@ -654,6 +655,8 @@ class Library(QWidget):
             c = Client()
             if action == "Play":
                 c.play(gid)
+            elif action == "Repair Steam shortcut":
+                c.repair_shortcut(gid)
             elif action == "Uninstall":
                 c.uninstall(gid)
             else:

@@ -7,6 +7,13 @@
 <section class="panel"><h2>Game files</h2><label>Server library<select name="root">{% for r in roots %}<option value="{{loop.index0}}" {% if g.root==loop.index0 %}selected{% endif %}>{{r}}</option>{% endfor %}</select></label>
 <label>Launch method<select name="runtime" id="runtime">{% for value,title in [('windows','Windows executable'),('longshot','Longshot'),('lantern','Lantern Engine')] %}<option value="{{value}}" {% if g.get('runtime','windows')==value %}selected{% endif %}>{{title}}</option>{% endfor %}</select></label>
 <button type="button" class="secondary browse-trigger" id="browse">Browse server files</button>
+{% if not g.id %}<details id="archive-import" class="intro"><summary>Import a ZIP or TAR archive</summary>
+<p>Choose an archive, check the destination and launch executable below, then publish to extract and add the game.</p>
+<button class="secondary browse-trigger" type="button" id="browse-archives">Browse server archives</button>
+<label>Or upload from this device<input type="file" id="upload-archive" accept=".zip,.tar,.tar.gz,.tgz,.tar.bz2,.tbz2,.tar.xz,.txz"></label>
+<input type="hidden" name="archive"><p id="archive-status" aria-live="polite"></p>
+<label id="archive-programs" hidden>Executable in archive<select id="archive-exe"></select></label>
+<button type="button" class="secondary" id="cancel-archive" hidden>Clear archive</button></details>{% endif %}
 {{field('folder','Game folder',true,'Orbit')}}<div id="game-exe">{{field('exe','Launch executable inside the game folder',false,'bin/Orbit.exe')}}</div>
 <p id="runtime-hint" class="intro" hidden></p>
 </section>

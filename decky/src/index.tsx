@@ -6,7 +6,7 @@ type Game = {path: string; id: string; name: string; version: string; installed:
 type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
 type Library = {pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
-type Shortcut = {name: string; exe: string; directory: string; options: string; appid?: number};
+type Shortcut = {windows: boolean; name: string; exe: string; directory: string; options: string; appid?: number};
 type Job = {id: string; gid: string; account: string; action: string; state: string; message: string};
 const request = callable<[Record<string, unknown>], unknown>("request");
 const start = callable<[string,string,string], Job>("start");
@@ -22,14 +22,8 @@ function rpc<T>(action: string, fields: Record<string, unknown> = {}) {
   return request({ action, ...fields, account: account() }) as Promise<T>;
 }
 
-// Steam owns its shortcut database while it is running. Only change an existing
-// shortcut after Steam confirms that its launch options identify this game.
-async function owned(appid: number, gid: string) {
-  if (!window.appStore || window.appStore.m_bIsInitialized === false) throw new Error("Steam is loading the library. Try again shortly.");
-  const app = window.appStore.GetAppOverviewByAppID(appid);
-  if (!app) return false;
-  if (app.app_type !== 1073741824) throw new Error("Steam ID belongs to another application.");
-  const options = await new Promise<string>((resolve,reject) => {
+function shortcutDetails(appid: number) {
+  return new Promise<{options:string; compat:string}>((resolve,reject) => {
     let registration: {unregister(): void} | undefined;
     const timer = window.setTimeout(() => {
       registration?.unregister();
@@ -38,10 +32,20 @@ async function owned(appid: number, gid: string) {
     registration = SteamClient.Apps.RegisterForAppDetails(appid, details => {
       window.clearTimeout(timer);
       queueMicrotask(() => registration?.unregister());
-      resolve(details.strShortcutLaunchOptions);
+      resolve({options:details.strShortcutLaunchOptions || details.strLaunchOptions || "", compat:details.strCompatToolName});
     });
   });
-  if (![ `play ${gid}`, `-m homearcade.client play ${gid}` ].includes(options))
+}
+
+// Steam owns its shortcut database while it is running. Only change an existing
+// shortcut after Steam confirms that its launch options identify this game.
+async function owned(appid: number, gid: string) {
+  if (!window.appStore || window.appStore.m_bIsInitialized === false) throw new Error("Steam is loading the library. Try again shortly.");
+  const app = window.appStore.GetAppOverviewByAppID(appid);
+  if (!app) return false;
+  if (app.app_type !== 1073741824) throw new Error("Steam ID belongs to another application.");
+  const {options} = await shortcutDetails(appid);
+  if (!options.endsWith(` steam-play ${gid} %command%`) && ![ `play ${gid}`, `-m homearcade.client play ${gid}` ].includes(options))
     throw new Error("Steam shortcut ownership could not be confirmed.");
   return true;
 }
@@ -67,9 +71,23 @@ async function register(gid: string) {
   SteamClient.Apps.SetShortcutLaunchOptions(appid,s.options);
   SteamClient.Apps.SetShortcutExe(appid,exe);
   SteamClient.Apps.SetShortcutStartDir(appid,cwd);
+  const art = await rpc<{icon:string; position:string}>("attach",{gid,appid});
+  if (s.windows && !(await shortcutDetails(appid)).compat) {
+    const tools = await SteamClient.Apps.GetAvailableCompatTools(appid);
+    const proton = tools.find(tool=>tool.strToolName === "proton_experimental")
+      || tools.find(tool=>tool.strToolName.startsWith("proton_"));
+    if (proton) SteamClient.Apps.SpecifyCompatTool(appid,proton.strToolName);
+  }
+  const slots = ["cover","banner","logo","header"];
+  const images = [];
+  for (const slot of slots) images.push(await rpc<string>("grid_image",{gid,slot}));
+  await Promise.all(slots.map((_,type)=>SteamClient.Apps.ClearCustomArtworkForApp(appid!,type)));
+  await new Promise(resolve => window.setTimeout(resolve,500));
+  for (const [type,image] of images.entries())
+    await SteamClient.Apps.SetCustomArtworkForApp(appid,image,"png",type);
+  await SteamClient.Apps.SetCustomLogoPositionForApp(appid,art.position);
+  SteamClient.Apps.SetShortcutIcon(appid,art.icon);
   SteamClient.Apps.SetShortcutName(appid,s.name);
-  const icon = await rpc<string>("attach",{gid,appid});
-  SteamClient.Apps.SetShortcutIcon(appid,icon);
   await rpc("ready",{gid,appid});
 }
 
@@ -233,11 +251,12 @@ function Panel() {
         {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
         {game.update && btn("Install update",()=>begin("update"),!lib.online)}
         {game.installed && (game.pending || !game.appid ?
-          btn("Finish Steam setup",async()=>{await register(gid);await refresh();}) :
+          btn("Repair Steam shortcut and artwork",async()=>{await register(gid);await refresh();}) :
           btn("Open in Steam",async()=>{
             if (!await owned(game.appid!,gid)) {await register(gid);await refresh();return;}
             Navigation.Navigate(`/library/app/${game.appid}`); Navigation.CloseSideMenus();
           }))}
+        {game.installed && !game.pending && !!game.appid && btn("Refresh Steam artwork and shortcut",async()=>{await register(gid);await refresh();})}
         {game.installed && !confirm && btn("Uninstall game",async()=>setConfirm(true),!lib.online)}
         {confirm && <>
           <PanelSectionRow>Remove {game.name} from this device? Server saves are retained.</PanelSectionRow>

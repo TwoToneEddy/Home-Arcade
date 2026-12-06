@@ -19,7 +19,7 @@ A self-hosted game library service. An always-on Ubuntu server holds a library o
 4. Provides a web UI to manage the library, including:
    - Direct library management from the trusted private LAN.
    - Checking GitHub releases and installing server updates on managed Compose hosts.
-   - Adding, editing and removing games.
+   - Adding, editing and removing games, including ZIP and TAR imports into the library.
    - Setting each game's launch executable and options.
    - Setting each game's version and marking updates.
    - Setting artwork and metadata.
@@ -43,7 +43,7 @@ A self-hosted game library service. An always-on Ubuntu server holds a library o
 
 ## Steam Integration
 
-1. When a game is installed, it is added to the device's Steam library as a non-Steam game.
+1. Windows game shortcuts target the installed executable and start in its parent directory. Desktop clients write shortcut artwork and Decky also applies it to the running Steam library.
 2. The Steam entry includes full artwork (cover, banner, logo, icon).
 3. On Bazzite, the game is set up to run with Proton automatically.
 4. When a game is uninstalled, its Steam entry is removed.

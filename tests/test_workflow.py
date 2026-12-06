@@ -1,6 +1,8 @@
+import base64
 import hashlib
 import io
 import json
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -259,6 +261,133 @@ class LibraryWorkflow(unittest.TestCase):
         )
         self.assertEqual(save.read_bytes(), b"next checkpoint")
 
+    def test_steam_launch_command_preserves_arguments_working_directory_and_saves(self):
+        import sys
+
+        sub = self.source / "Nested Folder"
+        sub.mkdir()
+        (sub / "Game.exe").write_bytes(b"fixture")
+        self.form.update(exe="Nested Folder/Game.exe", args=json.dumps(["two words"]))
+        self.assertEqual(
+            self.admin.post("/edit/" + self.gid, data=self.form).status_code, 302
+        )
+        self.install()
+        program = (
+            "import sys; from pathlib import Path; assert Path('Game.exe').is_file(); "
+            "p=Path('../Saves/slot'); p.parent.mkdir(exist_ok=True); p.write_text(sys.argv[1])"
+        )
+        self.assertEqual(self.c.play(self.gid, [sys.executable, "-c", program]), 0)
+        self.assertEqual((self.dest / "Saves/slot").read_text(), "two words")
+        head = self.c.api("GET", f"/api/{self.gid}/head").json()
+        snapshot = self.c.api("GET", f"/api/{self.gid}/snapshot/{head}")
+        with zipfile.ZipFile(io.BytesIO(snapshot.content)) as save:
+            self.assertEqual(save.read("GAME/Saves/slot"), b"two words")
+
+    def test_publish_archives_from_upload_and_server(self):
+        for ext in ("zip", "tar.gz"):
+            name = "Bundle." + ext
+            path = self.source.parent / name
+            program = "Nested Game/bin/My Game.exe"
+            if ext == "zip":
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr(program, b"game")
+                content = path.read_bytes()
+                token = ""
+                for offset in range(0, len(content), 64):
+                    response = self.admin.post(
+                        "/editor/archive/upload",
+                        data={
+                            "csrf": self.csrf,
+                            "offset": str(offset),
+                            "token": token,
+                            "filename": name,
+                            "chunk": (
+                                io.BytesIO(content[offset : offset + 64]),
+                                "part",
+                            ),
+                        },
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    token = response.json["token"]
+                selected = "upload:" + token
+            else:
+                with tarfile.open(path, "w:gz") as archive:
+                    member = tarfile.TarInfo("./" + program)
+                    member.size = 4
+                    archive.addfile(member, io.BytesIO(b"game"))
+                selected = "server:" + name
+            self.assertEqual(
+                self.admin.get(
+                    "/editor/archive", query_string={"source": selected}
+                ).json,
+                {"executables": [program]},
+            )
+            form = dict(
+                self.form, archive=selected, folder="Imported " + ext, exe=program
+            )
+            dest = self.source.parent / form["folder"]
+            self.assertEqual(
+                self.admin.post(
+                    "/edit/", data=dict(form, exe="missing.exe")
+                ).status_code,
+                400,
+            )
+            self.assertFalse(dest.exists())
+            self.assertEqual(self.admin.post("/edit/", data=form).status_code, 302)
+            self.assertEqual((dest / program).read_bytes(), b"game")
+            self.assertTrue(path.exists())
+            self.assertEqual(self.admin.post("/edit/", data=form).status_code, 400)
+            game = next(
+                g
+                for g in self.c.api("GET", "/api/games").json()
+                if g["folder"] == dest.name
+            )
+            self.c.install(game["id"], report=lambda _: None)
+            vdf_path = self.profile / "shortcuts.vdf"
+            entries = vdf.binary_loads(vdf_path.read_bytes())["shortcuts"]
+            entry = next(
+                e
+                for e in entries.values()
+                if "homearcade-" + game["id"] in e["tags"].values()
+            )
+            exe = Path(entry["Exe"].strip('"'))
+            self.assertEqual(exe.read_bytes(), b"game")
+            self.assertTrue(exe.parent.samefile(entry["StartDir"].strip('"')))
+            self.assertTrue(
+                entry["LaunchOptions"].endswith(
+                    " steam-play " + game["id"] + " %command%"
+                )
+            )
+            old_id = entry["appid"]
+            entry.update(
+                Exe='"HomeArcade.AppImage"', LaunchOptions="play " + game["id"]
+            )
+            vdf_path.write_bytes(vdf.binary_dumps({"shortcuts": entries}))
+            self.c.repair_shortcut(game["id"])
+            repaired = vdf.binary_loads(vdf_path.read_bytes())["shortcuts"]
+            self.assertEqual(
+                [e["Exe"] for e in repaired.values() if e["appid"] == old_id],
+                [f'"{exe}"'],
+            )
+
+    def test_reject_archive_links_and_paths(self):
+        from homearcade.archives import inspect_archive
+
+        archive = self.root / "archive.zip"
+        for path in ("../escape", "/escape", "C:/escape"):
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(path, b"x")
+            with self.assertRaises(ValueError):
+                inspect_archive(archive)
+        archive = self.root / "archive.tar"
+        with tarfile.open(archive, "w") as tar:
+            link = tarfile.TarInfo("redirect")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../outside"
+            tar.addfile(link)
+        with self.assertRaises(ValueError):
+            inspect_archive(archive)
+
     def test_deck_approval_and_rejection(self):
         from homearcade.decky import dispatch
 
@@ -313,6 +442,13 @@ class LibraryWorkflow(unittest.TestCase):
         from homearcade.common import write_json
         from homearcade.decky import dispatch
 
+        from PIL import Image
+
+        Image.new("RGB", (48, 72), "coral").save(self.source / "cover.png")
+        self.form["cover"] = "cover.png"
+        self.assertEqual(
+            self.admin.post("/edit/" + self.gid, data=self.form).status_code, 302
+        )
         write_json(self.home / "settings.json", self.c.config)
         gid = self.gid
 
@@ -330,13 +466,34 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertFalse(entry["installed"])
             self.assertEqual(Path(entry["path"]), self.dest.resolve())
             call("install")
-            write_json(self.home / "settings.json", dict(self.c.config, install=str(self.root / "other")))
+            write_json(
+                self.home / "settings.json",
+                dict(self.c.config, install=str(self.root / "other")),
+            )
             entry = call("catalog")["games"][0]
             self.assertTrue(entry["pending"])
             self.assertTrue(self.dest.samefile(entry["path"]))
             self.assertTrue(self.dest.samefile(call("shortcut")["directory"]))
+            self.assertTrue((self.dest / "Game.exe").samefile(call("shortcut")["exe"]))
+            self.assertTrue(
+                call("shortcut")["options"].endswith(
+                    " steam-play " + gid + " %command%"
+                )
+            )
             appid = 0x99001234
-            self.assertTrue(Path(call("attach", appid=appid)).is_file())
+            art = call("attach", appid=appid)
+            self.assertTrue(Path(art["icon"]).is_file())
+            self.assertIn("logoPosition", json.loads(art["position"]))
+            for slot in ("cover", "banner", "header", "logo", "icon"):
+                self.assertTrue(
+                    base64.b64decode(call("grid_image", slot=slot)).startswith(
+                        b"\x89PNG"
+                    )
+                )
+            with Image.open(
+                io.BytesIO(base64.b64decode(call("grid_image", slot="cover")))
+            ) as cover:
+                self.assertEqual(cover.convert("RGB").getpixel((0, 0)), (255, 127, 80))
             call("ready", appid=appid)
             self.form["version"] = "2"
             self.admin.post("/edit/" + gid, data=self.form)
@@ -352,9 +509,10 @@ class LibraryWorkflow(unittest.TestCase):
         self.assertEqual(shortcuts.read_bytes(), original)
 
     def test_longshot_is_built_at_final_path_and_synced(self):
+        from subprocess import CompletedProcess
+
         from homearcade import runtimes
         from homearcade.sync import directories
-        from subprocess import CompletedProcess
 
         (self.source / "own game.nup").write_bytes(b"local source fixture")
         self.form.update(runtime="longshot", exe="", saves="")

@@ -97,6 +97,8 @@ const list = document.querySelector('#file-list');
 const fileStatus = document.querySelector('#file-status');
 const parent = document.querySelector('#parent');
 const chooseFolder = document.querySelector('#choose-folder');
+let browsingArchives = false;
+let importing = false;
 let currentPath = '';
 let pinnedFolder = '';
 let browseRequest = 0;
@@ -104,25 +106,31 @@ let browseRequest = 0;
 async function browse(path) {
   const requestId = ++browseRequest;
   currentPath = path;
-  document.querySelector('#browser-path').textContent = [fields.root.selectedOptions[0].text, path].filter(Boolean).join(' / ');
+  document.querySelector('#browser-path').textContent = [browsingArchives ? 'Server archives' : fields.root.selectedOptions[0].text, path].filter(Boolean).join(' / ');
   list.replaceChildren();
   parent.disabled = !path;
   chooseFolder.disabled = true;
   fileStatus.textContent = 'Loading…';
   try {
-    const response = await fetch('/editor/files?' + new URLSearchParams({root: fields.root.value, path}));
+    const response = await fetch('/editor/files?' + new URLSearchParams({root: fields.root.value, path, source: browsingArchives ? 'archives' : 'library'}));
     if (!response.ok) throw new Error();
     const entries = await response.json();
     if (requestId !== browseRequest) return;
-    chooseFolder.disabled = !path;
+    chooseFolder.disabled = !path || browsingArchives;
     fileStatus.textContent = '';
     for (const entry of entries) {
       const full = [path, entry.name].filter(Boolean).join('/');
       if (entry.directory) {
         list.append(addButton('▸ ' + entry.name, () => browse(full)));
+      } else if (browsingArchives) {
+        list.append(addButton(entry.name, () => {
+          dialog.close();
+          loadArchive(entry.name, () => Promise.resolve('server:' + full));
+        }));
       } else if (runtime.value === 'windows' && path) {
         list.append(addButton(entry.name, () => {
           const base = pinnedFolder && (path === pinnedFolder || path.startsWith(pinnedFolder + '/')) ? pinnedFolder : path;
+          if (fields.archive?.value) clearArchive();
           fields.folder.value = base;
           fields.exe.value = full.slice(base.length + 1);
           suggestTitle(base);
@@ -142,7 +150,9 @@ function suggestTitle(path) {
   updateGridLink();
 }
 document.querySelector('#browse').onclick = () => {
-  pinnedFolder = fields.folder.value;
+  browsingArchives = false;
+  chooseFolder.hidden = false;
+  pinnedFolder = fields.archive?.value ? '' : fields.folder.value;
   dialog.showModal();
   browse(pinnedFolder);
 };
@@ -239,3 +249,111 @@ document.querySelector('#search').onclick = searchGames;
 lookup.addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); searchGames(); }
 });
+
+const archiveStatus = document.querySelector('#archive-status');
+const archivePrograms = document.querySelector('#archive-programs');
+const archiveExe = document.querySelector('#archive-exe');
+const clearArchiveButton = document.querySelector('#cancel-archive');
+const uploadInput = document.querySelector('#upload-archive');
+const archiveBrowse = document.querySelector('#browse-archives');
+
+function clearArchive() {
+  fields.archive.value = '';
+  fields.folder.value = '';
+  fields.exe.value = '';
+  archivePrograms.hidden = true;
+  clearArchiveButton.hidden = true;
+  archiveStatus.textContent = '';
+  uploadInput.value = '';
+}
+
+async function loadArchive(filename, getSource) {
+  if (importing) return;
+  importing = true;
+  clearArchive();
+  archiveBrowse.disabled = uploadInput.disabled = document.querySelector('#browse').disabled = true;
+  try {
+    const source = await getSource();
+    archiveStatus.textContent = 'Reading ' + filename + '…';
+    const response = await fetch('/editor/archive?' + new URLSearchParams({source}));
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    fields.archive.value = source;
+    const folder = filename.replace(/\.(zip|tar(?:\.(?:gz|bz2|xz))?|tgz|tbz2|txz)$/i, '');
+    fields.folder.value = folder;
+    suggestTitle(folder);
+    const programs = data.executables;
+    archiveExe.replaceChildren(new Option('Choose an executable', ''));
+    for (const path of programs) archiveExe.add(new Option(path, path));
+    const candidates = programs.filter(path => !/(?:^|\/)(?:_commonredist|redist)(?:\/|$)|(?:crashhandler|unins\d*|setup)\w*\.exe$/i.test(path));
+    fields.exe.value = archiveExe.value = candidates.length === 1 ? candidates[0] : '';
+    archivePrograms.hidden = !programs.length || runtime.value !== 'windows';
+    clearArchiveButton.hidden = false;
+    archiveStatus.textContent = filename + ' · Ready to extract on publish.';
+  } catch (error) {
+    archiveStatus.textContent = error.message || 'Could not read the archive.';
+  } finally {
+    importing = false;
+    archiveBrowse.disabled = uploadInput.disabled = document.querySelector('#browse').disabled = false;
+  }
+}
+
+if (archiveBrowse) {
+  archiveBrowse.onclick = () => {
+    browsingArchives = true;
+    chooseFolder.hidden = true;
+    dialog.showModal();
+    browse('');
+  };
+  archiveExe.onchange = () => { fields.exe.value = archiveExe.value; };
+  clearArchiveButton.onclick = clearArchive;
+  uploadInput.onchange = () => {
+    const file = uploadInput.files[0];
+    if (!file) return;
+    loadArchive(file.name, async () => {
+      let token = '';
+      let offset = 0;
+      if (!file.size) throw new Error('The archive is empty.');
+      while (offset < file.size) {
+        archiveStatus.textContent = 'Uploading ' + file.name + ' · ' + Math.floor(100 * offset / file.size) + '%';
+        const body = new FormData();
+        body.set('csrf', fields.csrf.value);
+        body.set('filename', file.name);
+        body.set('token', token);
+        body.set('offset', String(offset));
+        body.set('chunk', file.slice(offset, offset + 8 * 1024 * 1024));
+        const response = await fetch('/editor/archive/upload', {method: 'POST', body});
+        const data = await response.json();
+        if (!response.ok || data.offset <= offset) throw new Error(data.error || 'Upload interrupted. Select the file to retry.');
+        token = data.token;
+        offset = data.offset;
+      }
+      return 'upload:' + token;
+    });
+  };
+  runtime.addEventListener('change', () => {
+    archivePrograms.hidden = !fields.archive.value || archiveExe.options.length < 2 || runtime.value !== 'windows';
+  });
+  form.addEventListener('submit', async event => {
+    if (!fields.archive.value && !importing) return;
+    event.preventDefault();
+    if (importing || publish.disabled) return;
+    importing = true;
+    try {
+      publish.disabled = true;
+      publish.textContent = 'Extracting and publishing…';
+      const response = await fetch(form.action, {
+        method: 'POST', body: new FormData(form), headers: {Accept: 'application/json'}
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      location.assign('/');
+    } catch (error) {
+      archiveStatus.textContent = error.message || 'Import failed. Check the destination and try again.';
+      archiveStatus.scrollIntoView({block: 'center'});
+      publish.disabled = false;
+      publish.textContent = 'Publish version';
+    } finally {
+      importing = false;
+    }
+  });
+}

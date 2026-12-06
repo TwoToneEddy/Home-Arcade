@@ -26,7 +26,7 @@ docker compose up -d --wait
 
 Open `http://192.168.1.20:48960` using the server's LAN address. The library opens directly. Anyone on the trusted LAN who can reach the server can manage games, saves and server updates. **Settings → Client pairing** shows the key for desktop clients. Existing client pairings survive upgrades. Use the web UI over your trusted LAN.
 
-The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts read-only at `/library`. The named `server-data` volume holds your client pairing key, catalog, artwork and saves.
+The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts at `/library`. Archive import creates new folders there. The named `server-data` volume holds your client pairing key, catalog, artwork and saves.
 
 ### Server updates
 
@@ -96,6 +96,14 @@ Enter the actual game executable so the launcher can wait until gameplay ends. U
 
 Choose **Publish version** after changing source files, settings or artwork. Publishing hashes the files and assigns an update revision, even when the display version stays the same. Keep the published source tree available and stable during transfers. Removing an entry unregisters it from the catalog.
 
+### Import a ZIP or TAR
+
+In **Add game → Import a ZIP or TAR archive**, choose **Browse server archives** or select a file from the device running your browser. Browser uploads transfer in 8 MiB chunks. The server browser uses the library by default. To browse a different server directory, set `IMPORTS="/mnt/storage/data/downloads"` in the Compose `.env` and run `docker compose up -d --wait`. Compose mounts that directory read-only at `/imports`. A native server can set `HOMEARCADE_IMPORTS` to the source directory.
+
+Check the new destination folder and executable, paste the game's SteamGridDB link in **Find a game**, and check the artwork preview. Choose **Publish version** to extract the archive and add the entry to the catalog for all clients. ZIP, TAR, TAR.GZ, TAR.BZ2 and TAR.XZ are supported. The folder name must be unused. Failed imports leave existing games and the source archive intact.
+
+The server needs space for extraction and permission to create a folder at the library root. For your Compose server, if that root is `/mnt/storage/data/games` and it is owned by a different user, one option on a filesystem with ACL support is `sudo setfacl -m u:10001:rwx /mnt/storage/data/games`. For the native systemd service, allow the library in `ReadWritePaths=` and grant the service user write access there.
+
 ### Longshot and Lantern Engine
 
 Choose **Add game**, enter the folder holding your own game files on the server HDD, and choose **Launch method**. The executable field disappears for these two methods. Publish the entry as usual. The client copies the game data through the normal verified download, then fetches the official x86-64 runtime for its operating system. First setup needs internet access. Subsequent installs can reuse verified runtime downloads.
@@ -116,7 +124,7 @@ On the client machine, open **Get the app** at `http://<server-ip>:48960/clients
 
 Choose **Connect server**. The app looks for the server on the LAN. Enter the pairing key and choose **Connect**. The game installation folder has a default and a folder picker. If discovery times out, enter the server URL shown in your browser, up to and including `:48960`. Under **Steam settings**, **Steam folder** points to the Steam installation containing `userdata`. If several accounts share the device, enter your numeric `userdata` folder name in **Account number**.
 
-Select a game cover and choose **Install game**. Exit Steam completely while installing, patching or uninstalling. On Bazzite, install Proton and its corresponding Steam Linux Runtime through native Steam. Reopen Steam after installing and launch from your library or Gaming Mode. The shortcut handles save sync and selects Proton automatically.
+Select a game cover and choose **Install game**. Exit Steam completely while installing, patching or uninstalling. On Bazzite, install Proton and its corresponding Steam Linux Runtime through native Steam. Reopen Steam after installing and launch from your library or Gaming Mode. For Windows games, Steam's **Target** is the installed executable and **Start in** is its parent directory. Home Arcade uses Steam's launch command to sync saves before and after playing. On Linux, Steam can select Proton for the executable. For an existing installation, close Steam and choose **Repair Steam shortcut and artwork** from the game menu in the desktop client.
 
 Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
 
@@ -129,17 +137,17 @@ On a Steam Deck or Bazzite x86-64 device with Decky Loader installed:
 
    For an existing installation, update the server first, then install the new Decky ZIP over the existing plugin using step 1. The new flow requires v0.1.6 or later on both sides.
 3. Select a game and choose **Install game**. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
-4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. If interrupted after the files finish, use **Finish Steam setup** or **Finish removing** in the panel.
+4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. Use **Repair Steam shortcut and artwork** for an existing launcher shortcut or an interrupted installation. Decky applies artwork to the live Steam library. **Refresh Steam artwork and shortcut** reapplies it later without downloading game files.
 
 The panel shows the full install location for the selected game. It defaults to `~/Games/<game-id>/`, typically `/home/deck/Games/<game-id>/` on Steam Deck. The shortcut appears under the game’s title in **Library → Non-Steam** for the current Steam account. Its game selector also lists cached installs when the server is offline.
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.7` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.8` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.7
-git push origin v0.1.7
+git tag v0.1.8
+git push origin v0.1.8
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

@@ -99,6 +99,7 @@ class Plugin:
             "pair_cancel",
             "shortcut",
             "attach",
+            "grid_image",
             "ready",
             "removed",
         }:

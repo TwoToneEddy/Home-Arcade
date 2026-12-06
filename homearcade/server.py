@@ -5,15 +5,17 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import time
 import uuid
 import zipfile
-from contextlib import closing
+from contextlib import closing, suppress
 from ipaddress import ip_address
 from pathlib import Path
 
 import requests
+from filelock import FileLock
 from flask import (
     Flask,
     abort,
@@ -28,12 +30,12 @@ from flask import (
 from PIL import Image
 from waitress import serve
 
-from . import metadata, runtimes, updates
-from .pairing import Pairing
+from . import archives, metadata, runtimes, updates
 from .common import advertise, digest, inside, relative
+from .pairing import Pairing
 
 
-def create_app(roots, state, token):
+def create_app(roots, state, token, imports=None):
     roots = [Path(r).resolve(strict=True) for r in roots]
     state = Path(state).resolve()
     if any(
@@ -41,6 +43,10 @@ def create_app(roots, state, token):
         for r in roots
     ):
         raise ValueError("Choose separate library and server data directories")
+    imports = Path(imports).resolve(strict=True) if imports else roots[0]
+    if imports.is_relative_to(state) or state.is_relative_to(imports):
+        raise ValueError("Choose separate archive and server data directories")
+    uploads = state / "archive-uploads"
     saves = state / "saves"
     saves.mkdir(parents=True, exist_ok=True)
     app = Flask(__name__)
@@ -194,12 +200,56 @@ def create_app(roots, state, token):
             return art_cache / Path(name).name
         return inside(folder(g), name)
 
+    def archive_source(value):
+        prefix, _, name = value.partition(":")
+        if prefix == "upload":
+            return archives.uploaded_path(uploads, name)
+        if prefix != "server" or not archives.extension(name):
+            raise ValueError("Choose an archive from the import directory.")
+        path = inside(imports, name)
+        if path != path.resolve() or not path.is_file():
+            raise ValueError("Archive is missing or is a symbolic link.")
+        return path
+
+    @app.post("/editor/archive/upload")
+    def upload_archive():
+        try:
+            uploads.mkdir(exist_ok=True)
+            offset = int(request.form["offset"])
+            token = request.form.get("token")
+            if not token:
+                for old in uploads.iterdir():
+                    if old.stat().st_mtime < time.time() - 86400:
+                        old.unlink(missing_ok=True)
+                ext = archives.extension(request.form["filename"])
+                if not ext or offset != 0:
+                    raise ValueError("Choose a supported archive.")
+                token = uuid.uuid4().hex + ext
+                archives.uploaded_path(uploads, token).touch(exist_ok=False)
+            path = archives.uploaded_path(uploads, token)
+            with FileLock(str(uploads) + ".lock"), path.open("r+b") as out:
+                if out.seek(0, 2) != offset:
+                    raise ValueError("Upload offset changed. Select the archive again.")
+                shutil.copyfileobj(request.files["chunk"].stream, out, length=1024**2)
+                return jsonify(token=token, offset=out.tell())
+        except (OSError, ValueError, KeyError) as exc:
+            return jsonify(error=str(exc)), 400
+
+    @app.get("/editor/archive")
+    def inspect_archive():
+        try:
+            source = archive_source(request.args["source"])
+            return jsonify(executables=archives.inspect_archive(source))
+        except (OSError, ValueError, KeyError) as exc:
+            return jsonify(error=str(exc)), 400
+
     @app.get("/editor/files")
     def browse_files():
         index = request.args.get("root", type=int)
         if index is None or not 0 <= index < len(roots):
             abort(400)
-        root = roots[index]
+        browsing_archives = request.args.get("source") == "archives"
+        root = imports if browsing_archives else roots[index]
         name = request.args.get("path", "")
         try:
             directory = inside(root, name) if name else root
@@ -207,10 +257,15 @@ def create_app(roots, state, token):
                 abort(400)
             entries = []
             for path in directory.iterdir():
-                if path.is_symlink():
+                if path.is_symlink() or path.name.startswith(".homearcade-import-"):
                     continue
                 is_dir = path.is_dir()
-                if is_dir or (path.suffix.lower() == ".exe" and path.is_file()):
+                allowed = (
+                    archives.extension(path.name)
+                    if browsing_archives
+                    else path.suffix.lower() == ".exe"
+                )
+                if is_dir or (allowed and path.is_file()):
                     entries.append({"name": path.name, "directory": is_dir})
             return jsonify(
                 sorted(
@@ -337,76 +392,99 @@ def create_app(roots, state, token):
             }
             if not (g["name"] and g["version"] and 0 <= g["root"] < len(roots)):
                 raise ValueError("Enter a name, version and valid library")
-            base = folder(g)
-            if not isinstance(g["args"], list) or not all(
-                isinstance(x, str) for x in g["args"]
-            ):
-                raise ValueError("Launch arguments must be an array of strings")
-            if not isinstance(g["prerequisites"], list):
-                raise ValueError("Prerequisites must be an array")
-            required = list(g["art"].values())
-            if runtime == "windows":
-                required.append(g["exe"])
-            for p in g["prerequisites"]:
-                required.append(relative(p["exe"]))
-                if not isinstance(p.get("args", []), list) or not all(
-                    isinstance(x, str) for x in p.get("args", [])
+            archive = f.get("archive", "")
+            source = archive_source(archive) if archive else None
+            if source and (request.view_args.get("gid") or "/" in g["folder"]):
+                raise ValueError(
+                    "Archive imports require a new top-level library folder."
+                )
+            with archives.library_folder(folder(g), source) as (base, commit_files):
+                if not isinstance(g["args"], list) or not all(
+                    isinstance(x, str) for x in g["args"]
                 ):
-                    raise ValueError("Invalid prerequisite arguments")
-            for rule in g["saves"]:
-                anchor, sub = rule.split("/", 1)
-                if anchor not in (
-                    "GAME",
-                    "DOCUMENTS",
-                    "SAVEDGAMES",
-                    "LOCALAPPDATA",
-                    "APPDATA",
-                ):
-                    raise ValueError("Unknown save location")
-                relative(sub)
-            files = {}
-            folded = set()
-            for path in sorted(base.rglob("*")):
-                if path.is_symlink():
-                    raise ValueError(f"Library contains a symbolic link: {path.name}")
-                if path.is_file():
-                    name = relative(path.relative_to(base).as_posix())
-                    if name.casefold() in folded:
-                        raise ValueError(f"Windows filename collision: {name}")
-                    folded.add(name.casefold())
-                    files[name] = [path.stat().st_size, digest(path)]
-            if runtime != "windows":
-                g["game_input"] = runtimes.game_input(runtime, files)
-            if any(p not in files for p in required):
-                raise ValueError("A configured executable or artwork file is missing")
-            selection = f.get("selection", "")
-            if selection:
-                if not re.fullmatch(r"[0-9a-f]{64}", selection):
-                    raise ValueError("Select a Steam release again.")
-                imported = json.loads((art_cache / (selection + ".json")).read_text())
-                if any(
-                    name.split("/")[0].casefold() == "homearcade-artwork"
-                    for name in files
-                ):
+                    raise ValueError("Launch arguments must be an array of strings")
+                if not isinstance(g["prerequisites"], list):
+                    raise ValueError("Prerequisites must be an array")
+                required = list(g["art"].values())
+                if runtime == "windows":
+                    required.append(g["exe"])
+                for p in g["prerequisites"]:
+                    required.append(relative(p["exe"]))
+                    if not isinstance(p.get("args", []), list) or not all(
+                        isinstance(x, str) for x in p.get("args", [])
+                    ):
+                        raise ValueError("Invalid prerequisite arguments")
+                for rule in g["saves"]:
+                    anchor, sub = rule.split("/", 1)
+                    if anchor not in (
+                        "GAME",
+                        "DOCUMENTS",
+                        "SAVEDGAMES",
+                        "LOCALAPPDATA",
+                        "APPDATA",
+                    ):
+                        raise ValueError("Unknown save location")
+                    relative(sub)
+                files = {}
+                folded = set()
+                for path in sorted(base.rglob("*")):
+                    if path.is_symlink():
+                        raise ValueError(
+                            f"Library contains a symbolic link: {path.name}"
+                        )
+                    if path.is_file():
+                        name = relative(path.relative_to(base).as_posix())
+                        if name.casefold() in folded:
+                            raise ValueError(f"Windows filename collision: {name}")
+                        folded.add(name.casefold())
+                        files[name] = [path.stat().st_size, digest(path)]
+                if runtime != "windows":
+                    g["game_input"] = runtimes.game_input(runtime, files)
+                if any(p not in files for p in required):
                     raise ValueError(
-                        "The game already contains a HomeArcade-Artwork folder."
+                        "A configured executable or artwork file is missing"
                     )
-                g.update(
-                    selection=selection, steam_appid=imported["id"], imported_art={}
-                )
-                for slot, filename in imported["art"].items():
-                    if slot in g["art"]:
-                        continue
-                    name = "HomeArcade-Artwork/" + filename
-                    g["art"][slot] = g["imported_art"][slot] = name
-                    files[name] = [(art_cache / filename).stat().st_size, filename[:-4]]
-            with closing(sqlite3.connect(db)) as con, con:
-                con.execute(
-                    "REPLACE INTO games VALUES(?,?,?)",
-                    (gid, json.dumps(g), json.dumps(files)),
-                )
+                selection = f.get("selection", "")
+                if selection:
+                    if not re.fullmatch(r"[0-9a-f]{64}", selection):
+                        raise ValueError("Select a Steam release again.")
+                    imported = json.loads(
+                        (art_cache / (selection + ".json")).read_text()
+                    )
+                    if any(
+                        name.split("/")[0].casefold() == "homearcade-artwork"
+                        for name in files
+                    ):
+                        raise ValueError(
+                            "The game already contains a HomeArcade-Artwork folder."
+                        )
+                    g.update(
+                        selection=selection, steam_appid=imported["id"], imported_art={}
+                    )
+                    for slot, filename in imported["art"].items():
+                        if slot in g["art"]:
+                            continue
+                        name = "HomeArcade-Artwork/" + filename
+                        g["art"][slot] = g["imported_art"][slot] = name
+                        files[name] = [
+                            (art_cache / filename).stat().st_size,
+                            filename[:-4],
+                        ]
+                commit_files()
+                with closing(sqlite3.connect(db)) as con, con:
+                    con.execute(
+                        "REPLACE INTO games VALUES(?,?,?)",
+                        (gid, json.dumps(g), json.dumps(files)),
+                    )
+            if archive.startswith("upload:"):
+                with suppress(OSError):
+                    source.unlink(missing_ok=True)
         except (OSError, ValueError, IndexError, KeyError, TypeError) as e:
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify(error=str(e)), 400
             abort(400, str(e))
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify(id=gid)
         return redirect("/")
 
     @app.post("/remove/<gid>")
@@ -533,13 +611,16 @@ def main():
     args.data.mkdir(parents=True, exist_ok=True)
     key = args.data / "pairing-key"
     if not key.exists():
-        import os
-
         with os.fdopen(
             os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
         ) as f:
             f.write(secrets.token_urlsafe(32))
-    app = create_app(args.library, args.data, key.read_text().strip())
+    app = create_app(
+        args.library,
+        args.data,
+        key.read_text().strip(),
+        os.getenv("HOMEARCADE_IMPORTS"),
+    )
     advertise(args.port)
     serve(app, host=args.bind, port=args.port, max_request_body_size=512 * 1024**2)
 

@@ -1,5 +1,6 @@
 import io
 import os
+import shlex
 import subprocess
 import sys
 import zlib
@@ -10,7 +11,7 @@ import vdf
 from filelock import FileLock
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .common import atomic, inside
+from .common import atomic, inside, write_json
 from .runtimes import host_environment
 
 SLOTS = {
@@ -153,10 +154,26 @@ def launcher_command(action, gid):
     return [str(exe), "-m", "homearcade.client", action, gid]
 
 
+def shortcut_fields(game, folder):
+    gid = game["id"]
+    if game.get("runtime", "windows") != "windows":
+        exe, *args = launcher_command("play", gid)
+        return {"exe": exe, "directory": str(folder), "options": " ".join(args)}
+    exe = inside(folder, game["exe"])
+    wrapper = launcher_command("steam-play", gid)
+    quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
+    return {
+        "exe": str(exe),
+        "directory": str(exe.parent),
+        "options": quote(wrapper) + " %command%",
+    }
+
+
 def write_grid(grid, appid, game, folder):
     grid.mkdir(exist_ok=True)
     for slot, (suffix, size) in SLOTS.items():
         image = artwork(game, slot, size, folder)
+        image.thumbnail(size)
         buf = io.BytesIO()
         image.save(buf, format="PNG")
         atomic(grid / f"{appid}{suffix}.png", buf.getvalue())
@@ -165,15 +182,33 @@ def write_grid(grid, appid, game, folder):
             ImageOps.fit(image, (920, 430)).save(buf, format="PNG")
             atomic(grid / f"{appid}.png", buf.getvalue())
 
+    placement = grid / f"{appid}.json"
+    if not placement.exists():
+        write_json(
+            placement,
+            {
+                "nVersion": 1,
+                "logoPosition": {
+                    "pinnedPosition": "BottomLeft",
+                    "nWidthPct": 50,
+                    "nHeightPct": 50,
+                },
+            },
+        )
+
 
 def remove_grid(grid, appid):
+    (grid / f"{appid}.json").unlink(missing_ok=True)
     for suffix in ["", *(s[0] for s in SLOTS.values())]:
         (grid / f"{appid}{suffix}.png").unlink(missing_ok=True)
 
 
 def owns_shortcut(entry, gid):
     fields = {k.lower(): v for k, v in entry.items()}
-    return "homearcade-" + gid in fields.get("tags", {}).values() or (
+    return (
+        "homearcade-" + gid in fields.get("tags", {}).values()
+        or fields.get("launchoptions", "").endswith(f" steam-play {gid} %command%")
+    ) or (
         fields.get("launchoptions") == "play " + gid
         and Path(fields.get("exe", "").strip('"')).name
         in {"HomeArcade.AppImage", "HomeArcade-Decky.AppImage"}
@@ -215,15 +250,15 @@ def shortcut(config, game, folder, remove=False):
         grid.mkdir(exist_ok=True)
         if not remove:
             write_grid(grid, appid, game, folder)
-            exe, *options = launcher_command("play", game["id"])
+            spec = shortcut_fields(game, folder)
             entries.append(
                 {
                     "appid": appid - 2**32,
                     "AppName": game["name"],
-                    "Exe": f'"{exe}"',
-                    "StartDir": f'"{folder}"',
+                    "Exe": f'"{spec["exe"]}"',
+                    "StartDir": f'"{spec["directory"]}"',
                     "icon": str(grid / f"{appid}_icon.png"),
-                    "LaunchOptions": " ".join(options),
+                    "LaunchOptions": spec["options"],
                     "IsHidden": 0,
                     "AllowDesktopConfig": 1,
                     "AllowOverlay": 1,
