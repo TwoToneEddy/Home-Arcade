@@ -28,6 +28,16 @@ Open `http://192.168.1.20:48960` using the server's LAN address. The library ope
 
 The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts at `/library`. Archive import creates new folders there. The named `server-data` volume holds your client pairing key, catalog, artwork and saves.
 
+### Export library metadata
+
+Choose **Settings → Library metadata → Export catalog as JSON** to download a readable snapshot. Each game's `root` indexes the `library_roots` list and its `folder` is relative to that root. Each entry in `files` maps a relative path to its size in bytes and SHA-256 checksum. Artwork and saves are referenced by their paths or rules. To back up the images and save snapshots themselves, also back up the server data volume.
+
+To save the export directly on your Compose server, run the following with your server’s LAN address and preferred output path.
+
+```sh
+curl -fS http://192.168.1.20:48960/settings/catalog.json -o homearcade-catalog.json
+```
+
 ### Server updates
 
 On a Linux Docker Compose release installation with systemd and Python 3.8+, run these commands **once** from the existing Compose directory, as the same user who runs Docker:

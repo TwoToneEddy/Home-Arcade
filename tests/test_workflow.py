@@ -74,6 +74,22 @@ class LibraryWorkflow(unittest.TestCase):
     def install(self, full=False):
         self.c.install(self.gid, full, report=lambda msg: None)
 
+    def test_export_published_catalog(self):
+        response = self.admin.get("/settings/catalog.json")
+        self.assertEqual(response.mimetype, "application/json")
+        self.assertIn("homearcade-catalog.json", response.headers["Content-Disposition"])
+        self.assertNotIn(b"test-key", response.data)
+        exported = response.get_json()
+        self.assertEqual(exported["schema_version"], 1)
+        game, = exported["games"]
+        root = Path(exported["library_roots"][game["root"]])
+        self.assertEqual(root / game["folder"], self.source)
+        manifest = self.c.api("GET", f"/api/{self.gid}/manifest").json()
+        self.assertEqual(game.pop("files"), manifest["files"])
+        self.assertEqual(game, manifest["game"])
+        self.assertEqual(self.admin.post("/remove/" + self.gid, data={"csrf": self.csrf}).status_code, 302)
+        self.assertEqual(self.admin.get("/settings/catalog.json").get_json()["games"], [])
+
     def test_install_patch_full_and_rollback(self):
         # Resume a partial transfer, preserve a pre-existing unrelated Steam entry.
         source = self.source / "Game.exe"

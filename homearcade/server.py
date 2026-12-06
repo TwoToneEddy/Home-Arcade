@@ -18,6 +18,7 @@ import requests
 from filelock import FileLock
 from flask import (
     Flask,
+    Response,
     abort,
     jsonify,
     redirect,
@@ -163,6 +164,31 @@ def create_app(roots, state, token, imports=None):
         return [
             json.loads(r["data"]) for r in rows("SELECT data FROM games ORDER BY rowid")
         ]
+
+    @app.get("/settings/catalog.json")
+    def export_catalog():
+        def chunks():
+            yield '{\n  "schema_version": 1,\n  "library_roots": '
+            yield json.dumps([str(root) for root in roots], ensure_ascii=False)
+            yield ',\n  "games": ['
+            with closing(sqlite3.connect(db)) as con:
+                for index, (data, manifest) in enumerate(
+                    con.execute("SELECT data, manifest FROM games ORDER BY id")
+                ):
+                    entry = json.loads(data)
+                    entry["files"] = json.loads(manifest)
+                    yield ",\n" if index else "\n"
+                    yield "    " + json.dumps(entry, indent=2, ensure_ascii=False).replace("\n", "\n    ")
+            yield "\n  ]\n}\n"
+
+        return Response(
+            chunks(),
+            mimetype="application/json",
+            headers={
+                "Content-Disposition": 'attachment; filename="homearcade-catalog.json"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     installers = {
         "windows": "HomeArcade-Setup.exe",
