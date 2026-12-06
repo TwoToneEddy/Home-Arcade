@@ -270,7 +270,7 @@ function Panel() {
         {game.installed && !game.pending && !!game.appid && btn("Refresh Steam artwork and shortcut",async()=>{await register(gid);await refresh();})}
         {game.installed && !confirm && btn("Uninstall game",async()=>setConfirm(true),!lib.online)}
         {confirm && <>
-          <PanelSectionRow>Remove {game.name} from this device? Server saves are retained.</PanelSectionRow>
+          <PanelSectionRow>Remove {game.name} from this device? Configured saves sync first. New or changed game files are kept beside the installation.</PanelSectionRow>
           {btn("Confirm uninstall",()=>begin("uninstall"),!lib.online)}
           {btn("Cancel",async()=>setConfirm(false))}
         </>}

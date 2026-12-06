@@ -181,6 +181,46 @@ class LibraryWorkflow(unittest.TestCase):
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
 
+    def test_uninstall_retains_unrecognized_saves_and_reconciles_profile_on_reinstall(self):
+        from homearcade.sync import directories
+
+        self.form["saves"] = "LOCALAPPDATA/TestGame"
+        self.admin.post("/edit/" + self.gid, data=self.form)
+        with patch.dict("os.environ", LOCALAPPDATA=str(self.root / "profile")):
+            self.install()
+            game = read_json(self.state / "installed.json")["game"]
+            profile = directories(game, self.state, self.dest)["LOCALAPPDATA/TestGame"]
+            profile.mkdir(parents=True)
+            slot = profile / "slot"
+            slot.write_bytes(b"first session")
+            self.c.sync(self.gid)
+            base = read_json(self.state / "sync.json")["base"]
+            (self.dest / "unrecognized.slot").write_bytes(b"untracked")
+            (self.dest / "sound.dat").write_bytes(b"modified")
+            with patch.object(self.c, "api", side_effect=requests.ConnectionError):
+                with self.assertRaises(requests.ConnectionError):
+                    self.c.uninstall(self.gid)
+            self.assertTrue(self.dest.exists())
+            self.c.uninstall(self.gid)
+            retained, = self.dest.parent.glob(self.gid + ".uninstalled-*/files")
+            self.assertEqual((retained / "unrecognized.slot").read_bytes(), b"untracked")
+            self.assertEqual((retained / "sound.dat").read_bytes(), b"modified")
+            self.assertFalse((retained / "Game.exe").exists())
+            self.assertEqual(slot.read_bytes(), b"first session")
+
+            slot.write_bytes(b"local progress while uninstalled")
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("LOCALAPPDATA/TestGame/slot", b"newer server progress")
+            self.c.api("POST", f"/api/{self.gid}/snapshot", params={"parent": base}, data=buf.getvalue())
+            self.install()
+            self.c.sync(self.gid)
+            self.assertEqual(slot.read_bytes(), b"newer server progress")
+            self.assertIn(b"Conflict copy", self.admin.get("/edit/" + self.gid).data)
+            with self.admin.get(f"/history/{self.gid}/3") as response:
+                with zipfile.ZipFile(io.BytesIO(response.data)) as z:
+                    self.assertEqual(z.read("LOCALAPPDATA/TestGame/slot"), b"local progress while uninstalled")
+
     def test_editor_resolves_steam_app_links(self):
         for link in (
             "https://steamdb.info/app/3265700/info/",

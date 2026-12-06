@@ -660,7 +660,7 @@ class Library(QWidget):
             and QMessageBox.question(
                 self,
                 "Uninstall game",
-                f"Remove {self.games[gid]['name']} from this device? Your server keeps its saves.",
+                f"Remove {self.games[gid]['name']} from this device? Configured saves sync first. New or changed game files are kept in a recovery folder beside the installation.",
             )
             != QMessageBox.StandardButton.Yes
         ):

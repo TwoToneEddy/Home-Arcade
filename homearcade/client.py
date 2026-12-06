@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -34,6 +35,34 @@ def settings():
             "proton": "",
         },
     )
+
+
+def retain_uninstall_files(dest, local, save_dirs):
+    # Rename on the same filesystem. Even if cleanup is interrupted, all
+    # remaining files are recoverable and the original install path is free.
+    recovery = Path(tempfile.mkdtemp(prefix=dest.name + ".uninstalled-", dir=dest.parent))
+    retained = recovery / "files"
+    dest.rename(retained)
+    parents = set()
+    for name, (size, checksum) in local.get("files", {}).items():
+        path = retained / name
+        if not path.is_relative_to(retained) or path.resolve() != path:
+            continue
+        if any((dest / name).is_relative_to(directory) for directory in save_dirs):
+            continue
+        if path.is_file() and path.stat().st_size == size and digest(path) == checksum:
+            path.unlink()
+            parents.update(path.relative_to(retained).parents)
+    # Only remove empty directories. Files created by the game, including
+    # unknown save formats, stay in the recovery folder.
+    for parent in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        directory = retained / parent
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+    if retained.exists() and not any(retained.iterdir()):
+        retained.rmdir()
+    if not retained.exists():
+        recovery.rmdir()
 
 
 class Client:
@@ -250,8 +279,11 @@ class Client:
             local = read_json(state / "installed.json")
             if local:
                 dest = Path(local["path"])
-                # Finish save sync before deleting any local save directories.
-                synchronize(self.api, state, dest, local["game"])
+                # A retry after the directory was moved must not sync a missing
+                # GAME tree as a fresh deletion.
+                if dest.exists():
+                    save_dirs = directories(local["game"], state, dest).values()
+                    synchronize(self.api, state, dest, local["game"])
                 if live_steam:
                     appid = steam.managed_appid(self.config, gid) or local.get(
                         "steam_id"
@@ -267,10 +299,10 @@ class Client:
                 else:
                     steam.shortcut(self.config, local["game"], dest, remove=True)
                 if dest.exists():
-                    shutil.rmtree(dest)
-                (state / "installed.json").unlink()
+                    retain_uninstall_files(dest, local, save_dirs)
                 # A reinstall must hydrate the last server snapshot again.
                 (state / "sync.json").unlink(missing_ok=True)
+                (state / "installed.json").unlink()
 
     def repair_shortcut(self, gid):
         state = self.state(gid)
