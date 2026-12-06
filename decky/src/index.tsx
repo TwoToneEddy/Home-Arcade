@@ -2,7 +2,7 @@ import { callable, definePlugin } from "@decky/api";
 import { ButtonItem, DropdownItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 
-type Game = {id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
+type Game = {path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
 type Library = {pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
@@ -137,8 +137,9 @@ function Panel() {
         const current=await status();
         if (!active) return;
         setJob(current);
+        if (initial && current) select(current.gid);
         if (current && current.state !== "working") {
-          try { await finish(current); if(active) setMessage("Game library updated."); }
+          try { await finish(current); if(active) setMessage(current.action === "uninstall" ? "Game removed from Steam." : "Ready in your Steam library."); }
           catch(e) { if(active) setMessage(String(e)); }
           if(active) { setJob(null); await refresh(); }
         } else if (initial) await refresh();
@@ -228,6 +229,7 @@ function Panel() {
         <PanelSectionRow>No games available. Publish a game on your server.</PanelSectionRow>}
       {game && <>
         <PanelSectionRow>{game.name} · {game.version} · {game.update ? "Update available" : game.installed ? "Installed" : "Available"}</PanelSectionRow>
+        <PanelSectionRow><div style={{overflowWrap:"anywhere"}}>{game.installed ? "Installed in" : "Install location"}<br/>{game.path}</div></PanelSectionRow>
         {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
         {game.update && btn("Install update",()=>begin("update"),!lib.online)}
         {game.installed && (game.pending || !game.appid ?

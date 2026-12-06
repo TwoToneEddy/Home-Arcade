@@ -326,9 +326,14 @@ class LibraryWorkflow(unittest.TestCase):
             "homearcade.steam.ensure_closed",
             side_effect=AssertionError("Steam must stay open"),
         ):
-            self.assertFalse(call("catalog")["games"][0]["installed"])
+            entry = call("catalog")["games"][0]
+            self.assertFalse(entry["installed"])
+            self.assertEqual(Path(entry["path"]), self.dest.resolve())
             call("install")
-            self.assertTrue(call("catalog")["games"][0]["pending"])
+            write_json(self.home / "settings.json", dict(self.c.config, install=str(self.root / "other")))
+            entry = call("catalog")["games"][0]
+            self.assertTrue(entry["pending"])
+            self.assertTrue(self.dest.samefile(entry["path"]))
             self.assertTrue(self.dest.samefile(call("shortcut")["directory"]))
             appid = 0x99001234
             self.assertTrue(Path(call("attach", appid=appid)).is_file())

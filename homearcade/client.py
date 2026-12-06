@@ -117,6 +117,11 @@ class Client:
             )
         return part
 
+    def install_path(self, gid, installed=None):
+        if installed and installed.get("path"):
+            return Path(installed["path"])
+        return Path(self.config["install"]).expanduser().resolve() / gid
+
     def install(self, gid, full=False, report=print, *, live_steam=False):
         import uuid
 
@@ -129,11 +134,7 @@ class Client:
             manifest = self.api("GET", f"/api/{gid}/manifest").json()
             game, files = manifest["game"], manifest["files"]
             old = read_json(state / "installed.json", {})
-            dest = Path(
-                old.get(
-                    "path", Path(self.config["install"]).expanduser().resolve() / gid
-                )
-            )
+            dest = self.install_path(gid, old)
             stage = dest.with_name(dest.name + ".staging")
             backup = dest.with_name(dest.name + ".previous")
             if stage.exists() or backup.exists() or (not old and dest.exists()):

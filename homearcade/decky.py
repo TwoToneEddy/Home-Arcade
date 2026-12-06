@@ -35,6 +35,7 @@ def catalog(c):
             "version": g["version"],
             "revision": g["revision"],
             "installed": False,
+            "path": str(c.install_path(g["id"])),
         }
         for g in games
     }
@@ -52,6 +53,7 @@ def catalog(c):
         )
         item.update(
             installed=True,
+            path=str(c.install_path(g["id"], local)),
             update=item["revision"] != g["revision"],
             pending=local.get("steam_pending", False),
             appid=local.get("steam_id") or steam.managed_appid(c.config, g["id"]),

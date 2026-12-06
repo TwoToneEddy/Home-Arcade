@@ -131,15 +131,15 @@ On a Steam Deck or Bazzite x86-64 device with Decky Loader installed:
 3. Select a game and choose **Install game**. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
 4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. If interrupted after the files finish, use **Finish Steam setup** or **Finish removing** in the panel.
 
-The plugin uses the current Steam account and the same default game folder as the desktop client. Its game selector also lists cached installs when the server is offline.
+The panel shows the full install location for the selected game. It defaults to `~/Games/<game-id>/`, typically `/home/deck/Games/<game-id>/` on Steam Deck. The shortcut appears under the game’s title in **Library → Non-Steam** for the current Steam account. Its game selector also lists cached installs when the server is offline.
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.6` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.7` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.6
-git push origin v0.1.6
+git tag v0.1.7
+git push origin v0.1.7
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
