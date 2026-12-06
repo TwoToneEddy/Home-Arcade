@@ -9,7 +9,7 @@
 <body>
 <header class="mast"><div class="rail mast-inner">
   <a class="brand" href="/"><img width="36" height="36" src="/static/homearcade.png" alt="">Home Arcade</a>
-  <nav aria-label="Main navigation"><a {% if request.endpoint in ['index','edit'] %}aria-current="page"{% endif %} href="/">Library</a><a {% if request.endpoint=='clients' %}aria-current="page"{% endif %} href="/clients">Get the app</a></nav>
+  <nav aria-label="Main navigation"><a {% if request.endpoint in ['index','edit'] %}aria-current="page"{% endif %} href="/">Library</a><a {% if request.endpoint=='clients' %}aria-current="page"{% endif %} href="/clients">Get the app</a>{% if session.admin %}<a href="/settings" {% if request.endpoint=="settings" %}aria-current="page"{% endif %}>Settings</a>{% endif %}</nav>
 </div></header>
 <main class="rail">{% block body %}{% endblock %}</main>
 </body></html>

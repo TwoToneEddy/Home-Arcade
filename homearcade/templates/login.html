@@ -1,4 +1,9 @@
 {% extends "base.html" %}{% block title %}Server sign-in{% endblock %}
-{% block body %}<section class="hero login"><h1>Open your library</h1><p>Sign in to manage games and restore saves.</p>
-<form method="post"><label>Server pairing key<input type="password" name="token" required autocomplete="current-password"></label>
-{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<button>Sign in</button></form></section>{% endblock %}
+{% block body %}<section class="panel account-panel"><h1>{{'Create your admin account' if setup else 'Sign in'}}</h1>
+{% if setup %}<p>Read the one-time setup code on your Compose server.</p><pre>docker compose exec server python -m homearcade.account setup-code</pre>{% endif %}
+<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}">
+{% if setup %}<label>Setup code<input name="code" type="password" required autocomplete="off"></label>{% endif %}
+<label>Username<input name="username" required maxlength="80" autocomplete="username"></label>
+<label>Password<input type="password" name="password" required {% if setup %}minlength="10"{% endif %} maxlength="256" autocomplete="{{'new-password' if setup else 'current-password'}}"></label>
+<label class="remember"><input type="checkbox" name="remember" checked> Keep me signed in on this device</label>
+{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<button>{{'Create account' if setup else 'Sign in'}}</button></form></section>{% endblock %}

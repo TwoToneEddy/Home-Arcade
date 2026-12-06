@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}Server settings{% endblock %}{% block body %}
+<div class="pagehead"><h1>Server settings</h1></div><div class="stack">
+<section class="panel"><h2>Server updates</h2><p>Installed {{current}}{% if tag %} · Latest release <a href="https://github.com/TwoToneEddy/Home-Arcade/releases/tag/{{tag}}">{{tag}}</a>{% endif %}</p>
+{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}
+{% if job.message %}<p role="status">{{job.message}}</p>{% endif %}
+{% if not active and job.phase != 'working' %}<p>To install releases from here, enable the host updater in your release Compose directory. <a href="https://github.com/TwoToneEddy/Home-Arcade#server-updates">Setup instructions</a></p>{% endif %}
+<form method="post" class="settings-actions"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{tag or ''}}">
+<button class="secondary" name="action" value="check">Check for updates</button>{% if newer and active and job.phase not in ['queued','working'] %}<button name="action" value="install">Install {{tag}}</button>{% endif %}</form>
+{% if job.phase in ['queued','working'] %}<p>The server may briefly disconnect. This page will reconnect automatically.</p><script defer src="/static/update-status.js"></script>{% endif %}</section>
+<section class="panel"><h2>Client pairing</h2><details><summary>Show pairing key</summary><code>{{pairing}}</code></details></section>
+<section class="panel"><h2>Account</h2><p>Signed in as {{username}}</p><form class="settings-actions" method="post" action="/logout"><input type="hidden" name="csrf" value="{{session.csrf}}"><button class="secondary">Sign out</button></form></section></div>{% endblock %}

@@ -17,6 +17,8 @@ A self-hosted game library service. An always-on Ubuntu server holds a library o
 2. Reads games from one or more configurable library locations on disk.
 3. Makes itself discoverable automatically by clients on the local network.
 4. Provides a web UI to manage the library, including:
+   - First-run administrator setup, password login and remembered browser sessions.
+   - Checking GitHub releases and installing server updates on managed Compose hosts.
    - Adding, editing and removing games.
    - Setting each game's launch executable and options.
    - Setting each game's version and marking updates.

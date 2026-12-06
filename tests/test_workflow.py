@@ -28,7 +28,24 @@ class LibraryWorkflow(unittest.TestCase):
         (self.source / "sound.dat").write_bytes(b"sound")
         app = create_app([self.source.parent], self.root / "server", "test-key")
         self.admin = app.test_client()
-        self.admin.post("/login", data={"token": "test-key"})
+        self.admin.get("/login")
+        with self.admin.session_transaction() as session:
+            csrf = session["csrf"]
+        from homearcade.account import Account
+
+        setup = Account(self.root / "server").details()[1]
+        self.assertEqual(
+            self.admin.post(
+                "/login",
+                data={
+                    "csrf": csrf,
+                    "code": setup,
+                    "username": "admin",
+                    "password": "my test password",
+                },
+            ).status_code,
+            302,
+        )
         with self.admin.session_transaction() as session:
             self.csrf = session["csrf"]
         self.form = {

@@ -22,21 +22,29 @@ From that directory, run:
 
 ```sh
 docker compose up -d --wait
-docker compose exec server cat /var/lib/homearcade/pairing-key
+docker compose exec server python -m homearcade.account setup-code
 ```
 
-Open `http://192.168.1.20:48960` with your actual server address and sign in with the pairing key printed above. Use that same key when connecting a client. The service uses Linux host networking for UDP discovery. Allow TCP 48960 and UDP 48961 from your LAN. The library mounts read-only at `/library`. The named `server-data` volume holds the pairing key, catalog and save history across container replacements. Run one instance of the server per host using these ports.
+Open `http://192.168.1.20:48960` using the server's LAN address. Use the one-time setup code to create your admin username and password. **Keep me signed in** remembers this browser for 31 days of inactivity. **Settings → Client pairing** shows the key for Windows, Bazzite and Decky clients. Existing client pairings survive upgrades. Use the web UI over your trusted LAN.
 
-For upgrades from a tagged release, run the following in your existing Compose directory. Set the tag to a published release. Keep the existing `.env` and named volume.
+The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts read-only at `/library`. The named `server-data` volume holds your account, client pairing key, catalog, artwork and saves.
+
+### Server updates
+
+On a Linux Docker Compose release installation with systemd and Python 3.8+, run these commands **once** from the existing Compose directory, as the same user who runs Docker:
 
 ```sh
-tag=v0.1.2
-curl -fL "https://github.com/TwoToneEddy/Home-Arcade/releases/download/$tag/compose.yaml" -o compose.next.yaml &&
-  docker compose -f compose.next.yaml config -q &&
-  mv compose.next.yaml compose.yaml &&
-  docker compose up -d --pull always --wait
+curl -fLO https://github.com/TwoToneEddy/Home-Arcade/releases/latest/download/homearcade-update.py &&
+  python3 homearcade-update.py enable
 ```
-Before an upgrade, you can back up the state with `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store that backup privately.
+
+This upgrades an older release, installs a user-level timer, and enables updates from **Settings → Server updates**. The helper enables systemd user lingering so the timer works after SSH logout. If your server asks for elevated permission, use the command printed by the installer. On your first visit after upgrading from pairing-key login, use the setup code printed by the helper. You can retrieve it with the setup command above.
+
+Settings checks GitHub's latest stable release when opened and caches the result for an hour. **Check for updates** refreshes it immediately. Choose **Install** when ready. The host checks the published Compose checksum, pulls the release image, and waits for a healthy replacement before saving the new configuration. If startup fails it brings the previous configuration back. The existing `.env` and data volume stay in place. Server updates require a standard release Compose file and access to GitHub and GHCR. For source and native service installations, update through the original installation method.
+
+For updater logs, use `journalctl --user -u homearcade-update.service`. To disable UI installation, run `systemctl --user disable --now homearcade-update.timer`. To back up data before a release, run `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store the backup privately.
+
+If you forget the admin password, run `docker compose exec server python -m homearcade.account reset`, then `docker compose restart server`. Use the printed setup code to create a replacement account. This signs out existing web sessions. Clients keep their pairing key.
 
 ## Native Ubuntu service
 
@@ -61,17 +69,17 @@ To serve the desktop installers from the native service, copy the desired downlo
 HOMEARCADE_CLIENT_DIR=/opt/homearcade/dist/clients
 ```
 
-Install the service and read its generated pairing key.
+Install the service, then read its one-time setup code as the service user.
 
 ```sh
 sudo install -m 0644 deploy/homearcade.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now homearcade
 sudo systemctl status homearcade
-sudo cat /var/lib/homearcade/pairing-key
+sudo systemd-run --quiet --pipe --wait -p DynamicUser=yes -p User=homearcade -p StateDirectory=homearcade /opt/homearcade/.venv/bin/python -m homearcade.account setup-code --data /var/lib/homearcade
 ```
 
-Open `http://192.168.1.20:48960` and sign in with that key. Use your server's actual address. Allow TCP 48960 and UDP 48961 from your LAN subnet in the server firewall. Discovery uses IPv4 broadcast on the local subnet. Clients can also use the server URL directly. Pairing and transfers use plain HTTP on the trusted LAN.
+Open `http://192.168.1.20:48960` and create your admin account using that code. Use your server's actual address. Allow TCP 48960 and UDP 48961 from your LAN subnet in the server firewall. Discovery uses IPv4 broadcast on the local subnet. Clients can also use the server URL directly. Pairing and transfers use plain HTTP on the trusted LAN.
 
 For a foreground server or multiple library roots, use the following command with your own directories. The service accepts the same repeated `--library` argument in its `ExecStart` line.
 
@@ -129,11 +137,11 @@ The plugin uses the current Steam account and the same default game folder as th
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.2` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.3` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

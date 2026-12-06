@@ -165,6 +165,10 @@ jobs:
               sock.sendto(DISCOVERY, ("127.0.0.1", PORT))
               assert sock.recv(256) == DISCOVERY + b" 48960"
           PY
+      - name: Exercise UI updater replacement and health-check rollback
+        run: |
+          docker compose down
+          python tests/compose_update_smoke.py
       - name: Show server logs on failure
         if: failure()
         run: docker compose logs
@@ -212,5 +216,6 @@ jobs:
           docker push "$image"
           sed "s|homearcade:local|$image|" compose.yaml > dist/compose.yaml
           cp .env.example dist/server.env.example
-          (cd dist && sha256sum *.whl *.tar.gz *.exe *.AppImage *.zip compose.yaml server.env.example > SHA256SUMS)
+          cp deploy/homearcade-update.py dist/
+          (cd dist && sha256sum *.whl *.tar.gz *.exe *.AppImage *.zip compose.yaml server.env.example homearcade-update.py > SHA256SUMS)
           gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Home Arcade $TAG"

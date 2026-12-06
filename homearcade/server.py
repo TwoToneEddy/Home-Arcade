@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 import uuid
 import zipfile
 from contextlib import closing
@@ -27,7 +28,8 @@ from flask import (
 from PIL import Image
 from waitress import serve
 
-from . import metadata, runtimes
+from . import metadata, runtimes, updates
+from .account import Account
 from .common import advertise, digest, inside, relative
 
 
@@ -42,7 +44,8 @@ def create_app(roots, state, token):
     saves = state / "saves"
     saves.mkdir(parents=True, exist_ok=True)
     app = Flask(__name__)
-    app.secret_key = token
+    account = Account(state)
+    app.secret_key = account.signing
     app.config.update(
         MAX_CONTENT_LENGTH=512 * 1024**2, SESSION_COOKIE_SAMESITE="Strict"
     )
@@ -86,16 +89,71 @@ def create_app(roots, state, token):
             if request.method == "POST" and request.form.get("csrf") != session["csrf"]:
                 abort(403)
 
+    @app.after_request
+    def private_pages(response):
+        if request.endpoint in {"login", "settings"}:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
+        setup = account.details()[0] is None
+        csrf = session.setdefault("csrf", secrets.token_hex(24))
         if request.method == "POST":
-            if not hmac.compare_digest(request.form["token"].encode(), token.encode()):
-                return render_template(
-                    "login.html", error="That pairing key did not match. Try again."
-                ), 403
+            if request.form.get("csrf") != csrf:
+                abort(403)
+            username = request.form.get("username", "").strip()
+            password = request.form.get("password", "")
+            try:
+                if setup:
+                    account.register(username, password, request.form.get("code", ""))
+                elif not account.verify(username, password):
+                    raise ValueError("The username or password did not match.")
+            except ValueError as error:
+                return render_template("login.html", setup=setup, error=str(error)), 403
+            session.clear()
             session.update(admin=True, csrf=secrets.token_hex(24))
+            session.permanent = request.form.get("remember") == "on"
             return redirect("/")
-        return render_template("login.html")
+        if session.get("admin"):
+            return redirect("/")
+        return render_template("login.html", setup=setup)
+
+    @app.post("/logout")
+    def logout():
+        session.clear()
+        return redirect("/login")
+
+    @app.route("/settings", methods=["GET", "POST"])
+    def settings():
+        release = updates.release(state, refresh=request.method == "POST")
+        tag = release.get("tag")
+        newer = bool(tag and updates.number(tag) > updates.number(updates.CURRENT))
+        error = release.get("error")
+        if request.method == "POST" and request.form.get("action") == "install":
+            if not error and newer and tag == request.form.get("tag"):
+                try:
+                    updates.exchange(state, "queue", tag)
+                    return redirect("/settings")
+                except ValueError as exc:
+                    error = str(exc)
+            else:
+                error = (
+                    error
+                    or "The available release changed. Check the version and try again."
+                )
+        job = updates.exchange(state, "read")
+        return render_template(
+            "settings.html",
+            current=updates.CURRENT,
+            tag=tag,
+            newer=newer,
+            active=time.time() - job.get("heartbeat", 0) < 120,
+            job=job,
+            error=error,
+            username=account.details()[0],
+            pairing=token,
+        )
 
     def catalog():
         return [
