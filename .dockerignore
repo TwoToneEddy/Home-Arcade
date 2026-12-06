@@ -1,0 +1,12 @@
+**
+!pyproject.toml
+!homearcade/
+!homearcade/**
+**/__pycache__/
+**/*.pyc
+!dist/
+dist/*
+!dist/clients/
+dist/clients/*
+!dist/clients/HomeArcade.AppImage
+!dist/clients/HomeArcade-Setup.exe

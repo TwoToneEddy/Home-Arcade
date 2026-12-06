@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block body %}
+<section class="hero"><h1>Game library</h1><p>{{games|length}} {{'game' if games|length==1 else 'games'}} in your collection</p><a class="button" href="/edit/">＋ Add game</a></section>
+<div class="sectionhead"><h2>Collection</h2><a href="/clients">Install the client ↗</a></div>
+{% if games %}<div class="grid">{% for g in games %}<a class="tile" href="/edit/{{g.id}}">
+  {% if g.art.cover or g.art.banner %}<img src="{{url_for('artwork',gid=g.id,v=g.revision)}}" alt="" loading="lazy">{% else %}<span class="placeholder">{{g.name[:2]|upper}}</span>{% endif %}
+  <div class="caption"><h3>{{g.name}}</h3><span class="meta">Version {{g.version}}</span></div></a>{% endfor %}</div>
+{% else %}<div class="empty"><h3>Add your first game</h3><p>Choose an installed game from a server library folder to make it available on your devices.</p></div>{% endif %}
+{% endblock %}

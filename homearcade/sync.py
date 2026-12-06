@@ -1,0 +1,151 @@
+import hashlib
+import os
+import time
+import zipfile
+from pathlib import Path
+
+from .common import atomic, inside, read_json, relative, write_json
+
+
+def locations(game):
+    if game["saves"]:
+        return game["saves"]
+    title = game["name"]
+    rules = ["GAME/Saves", "GAME/SaveGames"]
+    try:
+        relative(title)
+        if "/" not in title:
+            rules.extend(
+                prefix + title
+                for prefix in ("DOCUMENTS/My Games/", "SAVEDGAMES/", "LOCALAPPDATA/")
+            )
+            rules[-1] += "/Saved/SaveGames"
+    except ValueError:
+        pass
+    return rules
+
+
+def anchors(state, install):
+    user = (
+        Path.home()
+        if os.name == "nt"
+        else state / "compatdata/pfx/drive_c/users/steamuser"
+    )
+    roots = {
+        "GAME": install,
+        "DOCUMENTS": user / "Documents",
+        "SAVEDGAMES": user / "Saved Games",
+        "APPDATA": Path(os.getenv("APPDATA", user / "AppData/Roaming"))
+        if os.name == "nt"
+        else user / "AppData/Roaming",
+        "LOCALAPPDATA": Path(os.getenv("LOCALAPPDATA", user / "AppData/Local"))
+        if os.name == "nt"
+        else user / "AppData/Local",
+    }
+
+    if os.name == "nt":
+        import winreg
+
+        shell_folders = (
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+        )
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, shell_folders) as folders:
+                for anchor, key in [
+                    ("DOCUMENTS", "Personal"),
+                    ("SAVEDGAMES", "{4C5C32FF-BB9D-43B0-BF7D-1CF5F1BDDE0D}"),
+                ]:
+                    try:
+                        value, _ = winreg.QueryValueEx(folders, key)
+                        roots[anchor] = Path(os.path.expandvars(value))
+                    except FileNotFoundError:
+                        pass
+        except FileNotFoundError:
+            pass
+    return roots
+
+
+def directories(game, state, install):
+    roots = anchors(state, install)
+    result = {}
+    for rule in locations(game):
+        anchor, sub = rule.split("/", 1)
+        # Proton may link Documents to the host's Documents directory.
+        result[rule] = inside(roots[anchor].resolve(), sub)
+    return result
+
+
+def capture(dirs, target):
+    entries = {}
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for rule, root in dirs.items():
+            for path in sorted(root.rglob("*")):
+                if path.is_file() and not path.is_symlink():
+                    rel = path.relative_to(root).as_posix()
+                    inside(root, rel)
+                    key = rule + "/" + rel
+                    data = path.read_bytes()
+
+                    entries[key] = hashlib.sha256(data).hexdigest()
+                    z.writestr(key, data)
+    return entries
+
+
+def apply_snapshot(path, dirs, old):
+    with zipfile.ZipFile(path) as z:
+        keys = set(z.namelist())
+        for rule, root in dirs.items():
+            prefix = rule + "/"
+            for key in sorted(keys):
+                if key.startswith(prefix):
+                    atomic(inside(root, key[len(prefix) :]), z.read(key))
+            for key in old.keys() - keys:
+                if key.startswith(prefix):
+                    inside(root, key[len(prefix) :]).unlink(missing_ok=True)
+
+
+def synchronize(api, state, install, game):
+    dirs = directories(game, state, install)
+    journal = state / "sync.json"
+    sync = read_json(journal, {"base": 0, "files": {}})
+    current = state / "current.zip"
+    files = capture(dirs, current)
+    if files != sync["files"]:
+        # Persist before networking. Multiple offline sessions retain individual copies.
+        queue = state / "pending"
+        queue.mkdir(exist_ok=True)
+
+        current.replace(queue / f"{time.time_ns()}.zip")
+        sync["files"] = files
+        write_json(journal, sync)
+    current.unlink(missing_ok=True)
+    prefix = f"/api/{game['id']}"
+    for item in sorted((state / "pending").glob("*.zip")):
+        with item.open("rb") as body:
+            uploaded = api(
+                "POST", prefix + "/snapshot", params={"parent": sync["base"]}, data=body
+            ).json()
+        if not uploaded["conflict"]:
+            sync["base"] = uploaded["id"]
+        else:
+            print(
+                f"Conflicting local save retained on server as revision {uploaded['id']}",
+                flush=True,
+            )
+        write_json(journal, sync)
+        item.unlink()
+    head = api("GET", prefix + "/head").json()
+    if head and head != sync["base"]:
+        remote = state / "remote.zip"
+        with (
+            api("GET", prefix + f"/snapshot/{head}", stream=True) as response,
+            remote.open("wb") as out,
+        ):
+            for chunk in response.iter_content(1024**2):
+                out.write(chunk)
+        apply_snapshot(remote, dirs, sync["files"])
+        sync["files"] = capture(dirs, current)
+        current.unlink()
+        sync["base"] = head
+        write_json(journal, sync)
+        remote.unlink()

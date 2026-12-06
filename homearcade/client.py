@@ -1,0 +1,292 @@
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import requests
+from filelock import FileLock, Timeout
+
+from . import steam
+from .common import digest, discover, inside, read_json, write_json
+from .sync import directories, synchronize
+
+HOME = Path(os.getenv("HOMEARCADE_HOME", Path.home() / ".homearcade")).absolute()
+
+
+def settings():
+    try:
+        root = steam.steam_root()
+    except OSError:
+        root = Path.home() / "Steam"
+    return read_json(
+        HOME / "settings.json",
+        {
+            "server": "",
+            "key": "",
+            "install": str(Path.home() / "Games"),
+            "steam": str(root),
+            "account": "",
+            "proton": "",
+        },
+    )
+
+
+class Client:
+    def __init__(self):
+        self.config = settings()
+
+    def api(self, method, path, **kwargs):
+        url = self.config["server"].rstrip("/")
+        if not url:
+            url = self.config["server"] = discover()
+        response = requests.request(
+            method,
+            url + path,
+            headers={
+                "Authorization": "Bearer " + self.config["key"],
+                **kwargs.pop("headers", {}),
+            },
+            timeout=(3, 60),
+            allow_redirects=False,
+            **kwargs,
+        )
+        response.raise_for_status()
+        if response.is_redirect:
+            raise ValueError("Unexpected server redirect")
+        return response
+
+    def state(self, gid):
+        if not re.fullmatch("[a-f0-9]{32}", gid):
+            raise ValueError("Invalid game identifier")
+        state = HOME / "games" / gid
+        state.mkdir(parents=True, exist_ok=True)
+        return state
+
+    def recover(self, state):
+        journal = state / "installing.json"
+        tx = read_json(journal)
+        if not tx:
+            return
+        dest = Path(tx["path"])
+        backup = dest.with_name(dest.name + ".previous")
+        stage = dest.with_name(dest.name + ".staging")
+        committed = (
+            read_json(state / "installed.json", {}).get("transaction")
+            == tx["transaction"]
+        )
+        if not committed:
+            if backup.exists():
+                if dest.exists():
+                    shutil.rmtree(dest)
+                backup.replace(dest)
+            elif not tx["existing"] and dest.exists() and not stage.exists():
+                shutil.rmtree(dest)
+        for p in (backup, stage):
+            if p.exists():
+                shutil.rmtree(p)
+        journal.unlink()
+
+    def download(self, gid, name, size, sha, cache):
+        part = cache / (sha + ".part")
+        start = part.stat().st_size if part.exists() else 0
+        if start > size:
+            part.unlink()
+            start = 0
+        if start < size or not part.exists():
+            headers = {"Range": f"bytes={start}-"} if start else {}
+            with self.api(
+                "GET", f"/api/{gid}/files/{quote(name)}", headers=headers, stream=True
+            ) as r:
+                append = start and r.status_code == 206
+                if append and not r.headers.get("Content-Range", "").startswith(
+                    f"bytes {start}-"
+                ):
+                    raise ValueError("Server returned an unexpected download range")
+                with part.open("ab" if append else "wb") as f:
+                    for block in r.iter_content(1024**2):
+                        f.write(block)
+        if part.stat().st_size != size or digest(part) != sha:
+            part.unlink()
+            raise ValueError(
+                f"Integrity check failed for {name}. Verify the source and publish again."
+            )
+        return part
+
+    def install(self, gid, full=False, report=print):
+        import uuid
+
+        state = self.state(gid)
+        with FileLock(state / "operation.lock", timeout=0):
+            self.recover(state)
+            steam.ensure_closed()
+            steam.profile(self.config)
+            manifest = self.api("GET", f"/api/{gid}/manifest").json()
+            game, files = manifest["game"], manifest["files"]
+            old = read_json(state / "installed.json", {})
+            dest = Path(
+                old.get(
+                    "path", Path(self.config["install"]).expanduser().resolve() / gid
+                )
+            )
+            stage = dest.with_name(dest.name + ".staging")
+            backup = dest.with_name(dest.name + ".previous")
+            if stage.exists() or backup.exists() or (not old and dest.exists()):
+                raise ValueError(
+                    "Installation directory already exists and is unmanaged"
+                )
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            cache = state / "download"
+            cache.mkdir(exist_ok=True)
+            tx = {
+                "transaction": uuid.uuid4().hex,
+                "path": str(dest),
+                "existing": dest.exists(),
+            }
+            write_json(state / "installing.json", tx)
+            try:
+                protected = ()
+                if old and dest.exists():
+                    synchronize(self.api, state, dest, old["game"])
+                    protected = tuple(
+                        d
+                        for d in directories(old["game"], state, dest).values()
+                        if d.is_relative_to(dest)
+                    )
+                if dest.exists():
+                    shutil.copytree(dest, stage, symlinks=True)
+                else:
+                    stage.mkdir()
+                for name in old.get("files", {}).keys() - files.keys():
+                    path = inside(stage, name)
+                    if any((dest / name).is_relative_to(d) for d in protected):
+                        continue
+                    if path.is_file() and digest(path) == old["files"][name][1]:
+                        path.unlink()
+                for index, (name, (size, sha)) in enumerate(files.items(), 1):
+                    path = inside(stage, name)
+                    report(f"{index}/{len(files)}  {name}")
+                    if path.is_file() and any(
+                        (dest / name).is_relative_to(d) for d in protected
+                    ):
+                        continue
+                    if not full and path.is_file() and digest(path) == sha:
+                        continue
+                    part = self.download(gid, name, size, sha, cache)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(part, path)
+                if dest.exists():
+                    dest.replace(backup)
+                stage.replace(dest)
+                for p in game["prerequisites"]:
+                    report("Installing " + p["exe"])
+                    code = steam.run_exe(
+                        self.config, state, dest, p["exe"], p.get("args", [])
+                    )
+                    if code not in (0, 3010):
+                        raise RuntimeError(f"Prerequisite exited with code {code}")
+                steam.shortcut(self.config, game, dest)
+                write_json(state / "installed.json", dict(**tx, game=game, files=files))
+            finally:
+                self.recover(state)
+            shutil.rmtree(cache)
+
+    def sync(self, gid):
+        state = self.state(gid)
+        with FileLock(state / "operation.lock", timeout=0):
+            self.recover(state)
+            local = read_json(state / "installed.json")
+            if local:
+                synchronize(self.api, state, Path(local["path"]), local["game"])
+
+    def uninstall(self, gid):
+        state = self.state(gid)
+        with FileLock(state / "operation.lock", timeout=0):
+            self.recover(state)
+            local = read_json(state / "installed.json")
+            if local:
+                dest = Path(local["path"])
+                # Finish save sync before deleting any local save directories.
+                synchronize(self.api, state, dest, local["game"])
+                steam.shortcut(self.config, local["game"], dest, remove=True)
+                if dest.exists():
+                    shutil.rmtree(dest)
+                (state / "installed.json").unlink()
+                # A reinstall must hydrate the last server snapshot again.
+                (state / "sync.json").unlink(missing_ok=True)
+
+    def play(self, gid):
+        state = self.state(gid)
+        with FileLock(state / "operation.lock", timeout=0):
+            self.recover(state)
+            local = read_json(state / "installed.json")
+            if not local:
+                raise ValueError("Game is not installed")
+            game, dest = local["game"], Path(local["path"])
+
+            def attempt():
+                try:
+                    synchronize(self.api, state, dest, game)
+                    return True
+                except (requests.RequestException, OSError) as e:
+                    print(f"Save sync deferred: {e}", file=sys.stderr)
+                    return False
+
+            attempt()
+            try:
+                return steam.run_exe(
+                    self.config, state, dest, game["exe"], game["args"]
+                )
+            finally:
+                if not attempt():
+                    options = (
+                        {"creationflags": subprocess.CREATE_NO_WINDOW}
+                        if os.name == "nt"
+                        else {"start_new_session": True}
+                    )
+                    subprocess.Popen(
+                        steam.launcher_command("retry", gid),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        **options,
+                    )
+
+
+def retry(gid):
+    client = Client()
+    try:
+        with FileLock(client.state(gid) / "worker.lock", timeout=0):
+            while True:
+                try:
+                    Client().sync(gid)
+                    return
+                except (requests.RequestException, OSError, Timeout):
+                    time.sleep(30)
+    except Timeout:
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", nargs="?", choices=["play", "retry"])
+    parser.add_argument("game", nargs="?")
+    args = parser.parse_args()
+    if args.command and not args.game:
+        parser.error("Supply a game ID")
+    if args.command == "play":
+        raise SystemExit(Client().play(args.game))
+    if args.command == "retry":
+        retry(args.game)
+    else:
+        from .desktop import desktop
+
+        desktop()
+
+
+if __name__ == "__main__":
+    main()

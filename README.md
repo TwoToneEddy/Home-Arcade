@@ -1,0 +1,116 @@
+# Home Arcade
+
+Home Arcade serves installed Windows games from an Ubuntu machine to Windows and Bazzite clients on the same LAN. The server reads the original game folders. Each client has its own installation, Steam shortcuts and save-sync journal.
+
+## Start the server with Docker Compose
+
+On an Ubuntu server with Docker Engine and the Compose plugin, choose either a tagged release or a source checkout.
+
+- **Release (x86-64)** — Download `compose.yaml` and `server.env.example` from the same GitHub Release into an empty directory. Rename `server.env.example` to `.env`. The Compose file selects the server image for that tag, including both desktop installers. For a private GHCR package, sign in with `docker login ghcr.io` first.
+- **Source checkout** — Copy `.env.example` to `.env`. Compose automatically uses `compose.override.yaml` to build the local source. To offer client downloads, place the release’s `HomeArcade-Setup.exe` and `HomeArcade.AppImage` in `dist/clients/` before building.
+
+Edit `.env` to match the server. The games directory must already exist and its contents must be readable by container UID 10001.
+
+```ini
+LAN_ADDRESS=192.168.1.20
+LIBRARY="/srv/Windows Games"
+```
+
+From that directory, run:
+
+```sh
+docker compose up -d --wait
+docker compose exec server cat /var/lib/homearcade/pairing-key
+```
+
+Open `http://192.168.1.20:48960` with your actual server address. The service uses Linux host networking for UDP discovery. Allow TCP 48960 and UDP 48961 from your LAN. The library mounts read-only at `/library`. The named `server-data` volume holds the pairing key, catalog and save history across container replacements. Run one instance of the server per host using these ports.
+
+For upgrades, replace the release Compose file with the new version and run `docker compose up -d --wait` in the same directory. Before an upgrade, you can back up the state with `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store that backup privately.
+
+## Native Ubuntu service
+
+Use Python 3.10 or newer. Place this project in `/opt/homearcade`, then run the following from that directory.
+
+```sh
+sudo apt install python3-venv
+sudo python3 -m venv .venv
+sudo .venv/bin/pip install '.[server]'
+```
+
+Create `/etc/homearcade.env` with your server's LAN address and an existing library directory. Give the system service read and directory traversal permissions throughout the library. For example,
+
+```ini
+LAN_ADDRESS=192.168.1.20
+LIBRARY="/srv/Windows Games"
+```
+
+Install the service and read its generated pairing key.
+
+```sh
+sudo install -m 0644 deploy/homearcade.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now homearcade
+sudo systemctl status homearcade
+sudo cat /var/lib/homearcade/pairing-key
+```
+
+Open `http://192.168.1.20:48960` and sign in with that key. Use your server's actual address. Allow TCP 48960 and UDP 48961 from your LAN subnet in the server firewall. Discovery uses IPv4 broadcast on the local subnet. Clients can also use the server URL directly. Pairing and transfers use plain HTTP on the trusted LAN.
+
+For a foreground server or multiple library roots, use the following command with your own directories. The service accepts the same repeated `--library` argument in its `ExecStart` line.
+
+```sh
+.venv/bin/homearcade-server --bind 192.168.1.20 --data ~/homearcade-data \
+  --library '/srv/Windows Games' --library /mnt/other-games
+```
+
+## Publish a game
+
+Choose **Add game**, select a library, and enter the game folder relative to it. The launch executable, prerequisite installers and image files are relative to the game folder. Use forward slashes. For example, a game at `/srv/Windows Games/Orbit/bin/Orbit.exe` has folder `Orbit` and executable `bin/Orbit.exe`.
+
+Enter the actual game executable so the launcher can wait until gameplay ends. Use **Add argument** for each launch option. For prerequisites choose **Add installer**, enter a relative path such as `redist/vc_redist.x64.exe`, then add arguments such as `/install`, `/quiet` and `/norestart`. Prerequisites run in the order shown. Use executable installers with unattended arguments appropriate to each installer.
+
+Choose **Publish version** after changing source files, settings or artwork. Publishing hashes the files and assigns an update revision, even when the display version stays the same. Keep the published source tree available and stable during transfers. Removing an entry unregisters it from the catalog.
+
+## Install the desktop client
+
+Open **Get the app** on the server’s web page from the client machine. Both x86-64 downloads also ship as GitHub Release assets. Each includes its own Python runtime and graphical toolkit.
+
+- **Windows:** Open **HomeArcade-Setup.exe**. The installer adds **Home Arcade** to Start for the current user and offers to open it. Close the running client before installing an update.
+- **Bazzite:** Switch to Desktop Mode. Download **HomeArcade.AppImage**, right-click it in Dolphin, open **Properties → Permissions**, and allow execution. Double-click the file. On first launch it installs a persistent application copy and menu entry for this user. Launch a newer download to update that copy.
+
+Choose **Connect server**. The app looks for the server on the LAN. Enter the pairing key and choose **Connect**. The game installation folder has a default and a folder picker. Open **Steam settings** if your device uses another Steam library or has several Steam accounts.
+
+Select a game cover and choose **Install game**. Exit Steam completely while installing, patching or uninstalling. On Bazzite, install Proton and its corresponding Steam Linux Runtime through native Steam. Reopen Steam after installing and launch from your library or Gaming Mode. The shortcut handles save sync and selects Proton automatically.
+
+Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** transfers every game file. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
+
+## Tagged releases
+
+After pushing this source to GitHub, set `project.version` in `pyproject.toml` and push the matching tag (for example, `v0.1.0`). The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both clients, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
+
+## Saves and recovery
+
+Automatic detection checks `GAME/Saves`, `GAME/SaveGames`, `DOCUMENTS/My Games/<title>`, `SAVEDGAMES/<title>` and `LOCALAPPDATA/<title>/Saved/SaveGames`. For another layout, enter game-specific **directories** in the management UI, one per line. For example,
+
+```text
+DOCUMENTS/My Games/Orbit/Profiles
+APPDATA/Orbit/Save
+```
+
+The client maps these names to Windows user folders or their counterparts under the game's Proton prefix. `GAME` refers to the installation directory. Configure directories containing only the game's save data. Use consistent rules across devices.
+
+The launcher syncs before starting and after exiting. Offline changes are queued on disk. After an offline exit a background worker retries every 30 seconds. Opening the client, refreshing or launching again also retries. If another client advanced the server revision, the server retains the upload as a conflict copy and the client fetches the current save. Open the game's **Save history** and choose **Restore** to make an earlier copy current. Clients receive the restored copy on their next sync.
+
+Server state lives in `/var/lib/homearcade` with the supplied service. Stop the service before copying that directory for a consistent backup. Client settings, pending uploads and Proton prefixes live in `~/.homearcade`. Each save snapshot supports up to 512 MiB compressed and 2 GiB unpacked.
+
+## Verification
+
+Install the server extra, then run `python -m unittest discover -s tests -v` from the repository. The integration tests use temporary libraries, Steam profiles and an HTTP server on loopback.
+
+The later-phase Gaming Mode library browser is deferred. Game installation and management use the desktop client.
+
+<details><summary>Interface artwork</summary>
+
+The built-in image generator produced the shared library and pairing illustration in [arcade.webp](homearcade/static/arcade.webp). Its prompt was “A panoramic cinematic photograph of a single vintage Japanese sit-down arcade cabinet in a dark midnight-teal room, CRT screen glowing warm amber with abstract vector mountains, copper edge light, tactile material and subtle film grain. Place the cabinet on the right, leave the left shadowed for interface text. Wide landscape composition. No words, logos, people or interface elements.”
+
+</details>

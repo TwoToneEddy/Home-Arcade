@@ -1,0 +1,722 @@
+"""Native desktop library and pairing UI."""
+
+import io
+import os
+from pathlib import Path
+import shutil
+import sys
+import threading
+from urllib.parse import quote, urlsplit
+
+import requests
+from filelock import Timeout
+from PIL import Image
+from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QDesktopServices,
+    QColor,
+    QFont,
+    QFontDatabase,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPixmap,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListView,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .client import Client, HOME, settings
+from .common import atomic, discover, read_json, write_json
+
+ASSETS = Path(__file__).with_name("static")
+DISPLAY = "Barlow Condensed"
+AMBER = "#f4bd7c"
+STYLE = """
+QWidget { background:#10191b; color:#edf0e9; font-size:14px }
+QLabel { background:transparent }
+QLabel#brand {font-family:'Barlow Condensed';font-size:24px;font-weight:600}
+QLabel#section {font-family:'Barlow Condensed';font-size:30px;font-weight:600}
+QLabel#muted {color:#b3c3bf}
+QPushButton,QToolButton,QComboBox {background:#203031;border:1px solid #3a4a48;border-radius:7px;padding:8px 15px;color:#e5ede8}
+QPushButton:hover,QToolButton:hover,QComboBox:hover {background:#2d403e;border-color:#7e938a}
+QPushButton#primary {background:#f4bd7c;border-color:#f4bd7c;color:#182426;font-weight:bold}
+QPushButton#primary:hover {background:#ffd39c}
+QPushButton:disabled,QToolButton:disabled {background:#202a2a;color:#84908d;border-color:#354140}
+QLineEdit {background:#172426;border:1px solid #425553;border-radius:6px;padding:9px;color:#edf0e9}
+QLineEdit:focus,QPushButton:focus,QToolButton:focus,QComboBox:focus {border:1px solid #f4bd7c}
+QListWidget {border:none;outline:0;background:#10191b}
+QFrame#bar {background:#172426;border:1px solid #334440;border-radius:9px}
+QMenu {background:#203031;border:1px solid #425553;padding:5px}
+QMenu::item {padding:8px 18px}
+QMenu::item:selected {background:#364643}
+QScrollBar:vertical {width:10px;background:#152021}
+QScrollBar::handle:vertical {background:#536764;border-radius:4px;min-height:28px}
+"""
+
+
+def label(text="", role=""):
+    widget = QLabel(text)
+    widget.setObjectName(role)
+    widget.setTextFormat(Qt.TextFormat.PlainText)
+    return widget
+
+
+def button(text, callback, primary=False):
+    widget = QPushButton(text)
+    if primary:
+        widget.setObjectName("primary")
+    widget.clicked.connect(callback)
+    return widget
+
+
+def crop(painter, target, image):
+    if image.isNull():
+        return
+    source = image.rect()
+    aspect = target.width() / target.height()
+    if source.width() > source.height() * aspect:
+        source.setWidth(round(source.height() * aspect))
+    else:
+        source.setHeight(round(source.width() / aspect))
+    source.moveCenter(image.rect().center())
+    painter.drawPixmap(target, image, source)
+
+
+class Banner(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.art = QPixmap(str(ASSETS / "arcade.webp"))
+        self.setMinimumHeight(165)
+        self.title = "Game library"
+        self.caption = ""
+
+    def resizeEvent(self, event):
+        if hasattr(self, "connect_button"):
+            self.connect_button.move(26, max(82, self.height() // 2) + 56)
+        super().resizeEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        crop(p, self.rect(), self.art)
+        shade = QLinearGradient(0, 0, self.width() * 0.78, 0)
+        shade.setColorAt(0, QColor("#081718"))
+        shade.setColorAt(1, QColor(8, 23, 24, 0))
+        p.fillRect(self.rect(), shade)
+        p.setPen(QColor("#f5f3e8"))
+        p.setFont(QFont(DISPLAY, 38, QFont.Weight.DemiBold))
+        baseline = max(82, self.height() // 2)
+        p.drawText(24, baseline, self.title)
+        p.setFont(QFont(QApplication.font().family(), 11))
+        p.setPen(QColor("#c2d0c8"))
+        p.drawText(26, baseline + 32, self.caption)
+
+
+class Covers(QStyledItemDelegate):
+    def sizeHint(self, *_):
+        return QSize(166, 228)
+
+    def paint(self, p, opt, index):
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = opt.rect.adjusted(3, 3, -8, -9)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        p.setPen(QColor(AMBER if selected else "#364642"))
+        p.setBrush(QColor("#202e2d" if selected else "#192626"))
+        p.drawRoundedRect(box, 7, 7)
+        cover = QRect(box.x() + 5, box.y() + 5, box.width() - 10, box.height() - 65)
+        image = index.data(Qt.ItemDataRole.DecorationRole)
+        if image.isNull():
+            import zlib
+
+            hue = zlib.crc32(index.data().encode()) % 360
+            tint = QLinearGradient(cover.topLeft(), cover.bottomRight())
+            tint.setColorAt(0, QColor.fromHsl(hue, 80, 58))
+            tint.setColorAt(1, QColor.fromHsl((hue + 35) % 360, 75, 96))
+            p.fillRect(cover, tint)
+            p.setPen(QColor(255, 255, 255, 18))
+            p.save()
+            p.setClipRect(cover)
+            for x in range(cover.left() - cover.height(), cover.right(), 14):
+                p.drawLine(x, cover.bottom(), x + cover.height(), cover.top())
+            p.restore()
+            p.setPen(QColor("#f6ead9"))
+            p.setFont(QFont(DISPLAY, 35, QFont.Weight.DemiBold))
+            p.drawText(cover, Qt.AlignmentFlag.AlignCenter, index.data()[:2].upper())
+        else:
+            crop(p, cover, image)
+        name = index.data(Qt.ItemDataRole.DisplayRole)
+        p.setFont(QFont(DISPLAY, 14, QFont.Weight.DemiBold))
+        p.setPen(QColor("#f4f2e8"))
+        p.drawText(
+            box.x() + 9,
+            cover.bottom() + 23,
+            p.fontMetrics().elidedText(
+                name, Qt.TextElideMode.ElideRight, box.width() - 18
+            ),
+        )
+        p.setFont(QFont(QApplication.font().family(), 9))
+        p.setPen(QColor(AMBER if selected else "#abc0b9"))
+        p.drawText(
+            box.x() + 9, cover.bottom() + 43, index.data(Qt.ItemDataRole.UserRole + 1)
+        )
+        p.restore()
+
+
+class Events(QObject):
+    success = Signal(object)
+    failed = Signal(str)
+    progress = Signal(str)
+
+
+class Pair(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Connect to Home Arcade")
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.addWidget(
+            label(
+                "Server settings" if settings()["key"] else "Connect your server",
+                "section",
+            )
+        )
+        self.info = label(
+            "Find the server on your network, then enter its pairing key.", "muted"
+        )
+        self.info.setWordWrap(True)
+        layout.addWidget(self.info)
+        self.fields = {}
+        self.config = settings()
+        form = QFormLayout()
+        layout.addLayout(form)
+
+        def field(key, title, choice=None):
+            row = QHBoxLayout()
+            e = QLineEdit(self.config[key])
+            self.fields[key] = e
+            row.addWidget(e)
+            if choice:
+                row.addWidget(button(choice[0], choice[1]))
+            form.addRow(title, row)
+
+        field("server", "Server URL", ("Find server", self.find))
+        field("key", "Pairing key")
+        self.fields["key"].setEchoMode(QLineEdit.EchoMode.Password)
+        self.fields["server"].setPlaceholderText("http://192.168.1.20:48960")
+        field(
+            "install", "Install games to", ("Browse…", lambda: self.browse("install"))
+        )
+        self.advanced = QWidget()
+        advanced_layout = QFormLayout(self.advanced)
+        self.advanced.setVisible(False)
+        toggle = button(
+            "Steam settings ▾",
+            lambda: self.advanced.setVisible(not self.advanced.isVisible()),
+        )
+        layout.addWidget(toggle)
+        layout.addWidget(self.advanced)
+        form = advanced_layout
+        field("steam", "Steam folder", ("Browse…", lambda: self.browse("steam")))
+        field("account", "Account number")
+        if os.name != "nt":
+            field("proton", "Proton script", ("Browse…", lambda: self.browse("proton")))
+        controls = QHBoxLayout()
+        controls.addStretch()
+        controls.addWidget(button("Cancel", self.reject))
+        self.save = button("Connect", self.connect_server, True)
+        controls.addWidget(self.save)
+        layout.addLayout(controls)
+        self.events = Events(self)
+        self.events.success.connect(self.complete)
+        self.events.failed.connect(self.error)
+        self.working = False
+        if not self.fields["server"].text():
+            QTimer.singleShot(0, self.find)
+
+    def browse(self, key):
+        if key == "proton":
+            path = QFileDialog.getOpenFileName(self, "Choose Proton script")[0]
+        else:
+            path = QFileDialog.getExistingDirectory(
+                self, "Choose folder", self.fields[key].text()
+            )
+        if path:
+            self.fields[key].setText(path)
+
+    def task(self, fn, message):
+        if self.working:
+            return
+        self.working = True
+        self.setEnabled(False)
+        self.info.setText(message)
+
+        def run():
+            try:
+                self.events.success.emit(fn())
+            except Exception as exc:
+                self.events.failed.emit(str(exc))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def find(self):
+        def search():
+            try:
+                return discover()
+            except OSError:
+                raise ValueError(
+                    "No server replied. Enter its LAN URL to connect."
+                ) from None
+
+        self.task(search, "Looking for your server…")
+
+    def complete(self, result):
+        self.working = False
+        self.setEnabled(True)
+        if isinstance(result, str):
+            self.fields["server"].setText(result)
+            self.info.setText("Server found. Enter the pairing key to connect.")
+        else:
+            self.accept()
+
+    def error(self, message):
+        self.working = False
+        self.setEnabled(True)
+        self.info.setText(message)
+
+    def connect_server(self):
+        values = {
+            **self.config,
+            **{k: f.text().strip() for k, f in self.fields.items()},
+        }
+        if (
+            urlsplit(values["server"]).scheme not in ("http", "https")
+            or not values["key"]
+        ):
+            return self.error("Enter the server URL and pairing key.")
+        if (
+            not Path(values["install"]).is_absolute()
+            or not Path(values["steam"]).is_absolute()
+        ):
+            return self.error("Choose absolute paths for the game and Steam folders.")
+        if values["account"] and not values["account"].isdigit():
+            return self.error("Use the numeric Steam userdata folder name.")
+
+        def connect():
+            c = Client()
+            c.config = values
+            c.api("GET", "/api/games")
+            write_json(HOME / "settings.json", values)
+
+        self.task(connect, "Checking your connection…")
+
+
+def load_library(report):
+    c = Client()
+    cache = HOME / "catalog.json"
+    online = False
+    notice = ""
+    try:
+        catalog = c.api("GET", "/api/games").json()
+        online = True
+        write_json(cache, catalog)
+    except (OSError, requests.RequestException) as error:
+        catalog = read_json(cache, [])
+        notice = f"Offline library · {error}"
+    installed = {}
+    for file in (HOME / "games").glob("*/installed.json"):
+        installed[file.parent.name] = read_json(file)
+        if online:
+            try:
+                c.sync(file.parent.name)
+            except Timeout:
+                pass
+            except (OSError, requests.RequestException) as error:
+                notice = f"Save sync deferred · {error}"
+    games = {k: v["game"] for k, v in installed.items()}
+    games.update({g["id"]: g for g in catalog})
+    images = {}
+    for gid, g in games.items():
+        if "cover" not in g["art"]:
+            continue
+        path = c.state(gid) / ("cover-" + g["revision"] + ".png")
+        if online and not path.exists():
+            try:
+                data = c.api(
+                    "GET", f"/api/{gid}/files/" + quote(g["art"]["cover"])
+                ).content
+                with Image.open(io.BytesIO(data)) as im:
+                    im.thumbnail((420, 560))
+                    buf = io.BytesIO()
+                    im.convert("RGB").save(buf, format="PNG")
+                    atomic(path, buf.getvalue())
+            except (requests.RequestException, OSError):
+                pass
+        if path.exists():
+            images[gid] = path
+    return games, installed, images, online, notice
+
+
+class Library(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Home Arcade")
+        self.resize(1040, 760)
+        self.setMinimumSize(660, 540)
+        self.games = {}
+        self.installed = {}
+        self.images = {}
+        self.online = False
+        self.busy = False
+        self.events = Events(self)
+        self.events.success.connect(self.loaded)
+        self.events.failed.connect(self.failed)
+        self.events.progress.connect(self.show_status)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 16, 24, 16)
+        layout.setSpacing(12)
+        top = QHBoxLayout()
+        icon = label()
+        icon.setPixmap(
+            QPixmap(str(ASSETS / "homearcade.png")).scaled(
+                32,
+                32,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        top.addWidget(icon)
+        top.addWidget(label("Home Arcade", "brand"))
+        top.addStretch()
+        self.refresh = button(
+            "Refresh", lambda: self.job(load_library, "Refreshing library…")
+        )
+        self.settings_button = button("Settings", self.pair)
+        top.addWidget(self.refresh)
+        top.addWidget(self.settings_button)
+        layout.addLayout(top)
+        self.hero = Banner()
+        self.hero.connect_button = button("Connect server", self.pair, True)
+        self.hero.connect_button.setParent(self.hero)
+        self.hero.connect_button.adjustSize()
+        layout.addWidget(self.hero)
+        filters = QHBoxLayout()
+        self.heading = label("Collection", "section")
+        filters.addWidget(self.heading)
+        filters.addStretch()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search games…")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(235)
+        self.search.textChanged.connect(self.populate)
+        filters.addWidget(self.search)
+        self.filter = QComboBox()
+        self.filter.addItems(["All games", "Installed", "Updates"])
+        self.filter.currentIndexChanged.connect(self.populate)
+        filters.addWidget(self.filter)
+        self.filters = QWidget()
+        filters.setContentsMargins(0, 0, 0, 0)
+        self.filters.setLayout(filters)
+        layout.addWidget(self.filters)
+        self.list = QListWidget()
+        self.list.setViewMode(QListView.ViewMode.IconMode)
+        self.list.setResizeMode(QListView.ResizeMode.Adjust)
+        self.list.setMovement(QListView.Movement.Static)
+        self.list.setItemDelegate(Covers(self.list))
+        self.list.currentItemChanged.connect(self.detail)
+        self.list.setAccessibleName("Game collection")
+        layout.addWidget(self.list, 1)
+        self.empty = label()
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.empty, 1)
+        self.bar = QFrame()
+        self.bar.setObjectName("bar")
+        row = QHBoxLayout(self.bar)
+        info = QVBoxLayout()
+        self.title = label("", "brand")
+        self.description = label("", "muted")
+        self.description.setWordWrap(True)
+        info.addWidget(self.title)
+        info.addWidget(self.description)
+        row.addLayout(info, 1)
+        self.more = QToolButton()
+        self.more.setText("Manage")
+        self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.menu = QMenu(self.more)
+        self.menu.addAction("Play installed version", lambda: self.act("Play"))
+        self.menu.addAction("Download in full", lambda: self.act("Full download"))
+        self.menu.addAction("Uninstall game", lambda: self.act("Uninstall"))
+        self.more.setMenu(self.menu)
+        row.addWidget(self.more)
+        self.action = button("", self.primary, True)
+        row.addWidget(self.action)
+        layout.addWidget(self.bar)
+        self.status = label("", "muted")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.populate()
+        if settings()["key"]:
+            QTimer.singleShot(0, lambda: self.job(load_library, "Loading library…"))
+
+    def show_status(self, text):
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
+    def state_text(self, gid):
+        if gid not in self.installed:
+            return "Available to install"
+        if self.installed[gid]["game"]["revision"] != self.games[gid]["revision"]:
+            return "Update available"
+        return "Installed"
+
+    def selected(self):
+        item = self.list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def populate(self, *_):
+        previous = self.selected()
+        self.list.clear()
+        current = 0
+        for gid, g in sorted(
+            self.games.items(), key=lambda pair: pair[1]["name"].casefold()
+        ):
+            state = self.state_text(gid)
+            if self.search.text().casefold() not in g["name"].casefold():
+                continue
+            if self.filter.currentIndex() == 1 and gid not in self.installed:
+                continue
+            if self.filter.currentIndex() == 2 and state != "Update available":
+                continue
+            item = QListWidgetItem(g["name"])
+            item.setData(Qt.ItemDataRole.UserRole, gid)
+            item.setData(Qt.ItemDataRole.UserRole + 1, state)
+            item.setData(
+                Qt.ItemDataRole.DecorationRole,
+                QPixmap(str(self.images[gid])) if gid in self.images else QPixmap(),
+            )
+            item.setToolTip(g["name"] + " · " + state)
+            if gid == previous:
+                current = self.list.count()
+            self.list.addItem(item)
+        count = self.list.count()
+        self.list.setVisible(bool(count))
+        paired = bool(settings()["key"])
+        self.filters.setVisible(paired)
+        self.empty.setVisible(paired and not count)
+        self.layout().setStretchFactor(self.hero, 0 if paired else 1)
+        self.hero.title = "Game library" if paired else "Connect your library"
+        self.hero.connect_button.setVisible(not paired)
+        self.refresh.setVisible(paired)
+        self.settings_button.setVisible(paired)
+        self.bar.setVisible(paired)
+
+        if count:
+            self.list.setCurrentRow(current)
+        self.empty.setText(
+            "No matching games."
+            if self.games
+            else "Games published on your server will appear here."
+        )
+        self.hero.caption = (
+            f"{len(self.games)} games   /   {len(self.installed)} installed"
+            if self.games
+            else (
+                "Your personal game collection"
+                if paired
+                else "Pair with your server to browse and install games."
+            )
+        )
+        self.hero.update()
+        self.show_status(self.status.text())
+        self.detail()
+
+    def detail(self, *_):
+        gid = self.selected()
+        paired = bool(settings()["key"])
+        if gid:
+            g = self.games[gid]
+            self.title.setText(g["name"])
+            self.description.setText(
+                f"Version {g['version']}   ·   {g['description']}"
+                if g["description"]
+                else f"Version {g['version']}"
+            )
+            self.action.setText(
+                {
+                    "Installed": "Play game",
+                    "Update available": "Install update",
+                    "Available to install": "Install game",
+                }[self.state_text(gid)]
+            )
+        else:
+            self.title.setText(
+                "Server connected"
+                if self.online
+                else ("Library offline" if paired else "Connect your server")
+            )
+            self.description.setText(
+                "Publish games in the server dashboard."
+                if self.online
+                else "Open settings to pair with a server on your network."
+            )
+            self.action.setText("Open dashboard" if self.online else "Settings")
+        if gid in self.installed and not self.online:
+            self.action.setText("Play game")
+        self.more.setVisible(bool(gid and gid in self.installed))
+        self.action.setEnabled(
+            not self.busy and (not gid or self.online or gid in self.installed)
+        )
+        self.more.setEnabled(not self.busy)
+        self.settings_button.setEnabled(not self.busy)
+        self.refresh.setEnabled(not self.busy and paired)
+
+    def primary(self):
+        gid = self.selected()
+        if not gid:
+            if self.online and settings()["server"]:
+                QDesktopServices.openUrl(QUrl(settings()["server"]))
+            else:
+                self.pair()
+        elif gid in self.installed and (
+            self.state_text(gid) == "Installed" or not self.online
+        ):
+            self.act("Play")
+        else:
+            self.act("Install")
+
+    def pair(self):
+        dialog = Pair(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.job(load_library, "Loading library…")
+
+    def job(self, fn, message):
+        if self.busy:
+            return
+        self.busy = True
+        self.detail()
+        self.show_status(message)
+
+        def run():
+            try:
+                self.events.success.emit(fn(self.events.progress.emit))
+            except Exception as e:
+                self.events.failed.emit(str(e) or type(e).__name__)
+
+        threading.Thread(target=run, daemon=False).start()
+
+    def loaded(self, result):
+        self.games, self.installed, self.images, self.online, notice = result
+        self.busy = False
+        self.populate()
+        self.show_status(notice)
+
+    def failed(self, msg):
+        self.busy = False
+        self.detail()
+        self.show_status(msg)
+
+    def act(self, action):
+        gid = self.selected()
+        if not gid:
+            return
+        if (
+            action == "Uninstall"
+            and QMessageBox.question(
+                self,
+                "Uninstall game",
+                f"Remove {self.games[gid]['name']} from this device? Your server keeps its saves.",
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+
+        def run(report):
+            c = Client()
+            if action == "Play":
+                c.play(gid)
+            elif action == "Uninstall":
+                c.uninstall(gid)
+            else:
+                c.install(gid, action == "Full download", report)
+            return load_library(report)
+
+        self.job(run, action + "…")
+
+    def closeEvent(self, event):
+        if self.busy:
+            self.show_status("Wait for the current operation to finish before closing.")
+            event.ignore()
+        else:
+            event.accept()
+
+
+def integrate_appimage():
+    source = os.environ.get("APPIMAGE")
+    if not source or not getattr(sys, "frozen", False):
+        return
+    # Keep Steam targets stable even if the downloaded release is later removed.
+    data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    target = data / "homearcade-app/HomeArcade.AppImage"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if Path(source).resolve() != target.resolve():
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+            tmp = Path(f.name)
+        try:
+            shutil.copy2(source, tmp)
+            tmp.chmod(0o755)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    os.environ["APPIMAGE"] = str(target)
+    icon = target.parent / "homearcade.png"
+    shutil.copyfile(ASSETS / "homearcade.png", icon)
+    escaped = (
+        str(target)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+        .replace("%", "%%")
+    )
+    atomic(
+        data / "applications/homearcade.desktop",
+        (
+            "[Desktop Entry]\nType=Application\nName=Home Arcade\nCategories=Game;\n"
+            f'Exec="{escaped}"\nIcon={icon}\nTerminal=false\n'
+        ).encode(),
+    )
+
+
+def desktop():
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setApplicationName("Home Arcade")
+    app.setWindowIcon(QIcon(str(ASSETS / "homearcade.png")))
+    QFontDatabase.addApplicationFont(str(ASSETS / "BarlowCondensed-SemiBold.ttf"))
+    app.setStyleSheet(STYLE)
+    integrate_appimage()
+    window = Library()
+    window.show()
+    app.exec()

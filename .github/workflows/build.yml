@@ -1,0 +1,203 @@
+name: Test and release
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[server]"
+      - run: python -m unittest discover -s tests -v
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Python distributions
+        run: |
+          python -m pip install build
+          python -m build
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version) or os.environ["TAG"] != f"v{version}":
+              raise SystemExit(f"Expected a vMAJOR.MINOR.PATCH tag matching project.version ({version})")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  clients:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        platform: [linux, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build client
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          if [[ "$PLATFORM" == linux ]]; then
+            sudo apt-get update -q
+            sudo apt-get install -y squashfs-tools libegl1 libxkbcommon-x11-0 libxcb-cursor0
+            python -m pip install '.[desktop]' 'pyinstaller>=6.12,<7'
+          else
+            sudo apt-get update -q
+            sudo apt-get install -y nsis
+          fi
+          bash "deploy/client/$PLATFORM.sh"
+      - name: Check AppImage launcher
+        if: matrix.platform == 'linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          XDG_DATA_HOME: ${{ runner.temp }}/desktop-data
+          HOMEARCADE_HOME: ${{ runner.temp }}/desktop-state
+        run: |
+          dist/clients/HomeArcade.AppImage &
+          client_pid=$!
+          trap 'kill "$client_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            kill -0 "$client_pid"
+            [[ -f "$XDG_DATA_HOME/applications/homearcade.desktop" ]] && break
+            sleep 1
+          done
+          test -f "$XDG_DATA_HOME/applications/homearcade.desktop"
+          "$XDG_DATA_HOME/homearcade-app/HomeArcade.AppImage" --help
+          kill -0 "$client_pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ matrix.platform }}
+          path: dist/clients/*
+          if-no-files-found: error
+
+  installed-windows:
+    needs: clients
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-windows
+      - name: Install and render the packaged app
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $installer = Start-Process ./HomeArcade-Setup.exe -ArgumentList /S -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer failed" }
+          $python = "$env:LOCALAPPDATA/Programs/Home Arcade/runtime/python.exe"
+          & $python -m homearcade.client --help
+          if ($LASTEXITCODE -ne 0) { throw "Packaged launcher failed" }
+          & $python -c "from homearcade.desktop import QApplication, Library; app=QApplication([]); w=Library(); w.show(); app.processEvents(); assert not w.grab().isNull()"
+          if ($LASTEXITCODE -ne 0) { throw "Packaged UI failed" }
+
+  container:
+    needs: clients
+    runs-on: ubuntu-latest
+    env:
+      LAN_ADDRESS: 127.0.0.1
+      LIBRARY: ${{ github.workspace }}/ci-library
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          path: dist/clients
+          merge-multiple: true
+      - name: Start server and verify volume persistence
+        run: |
+          mkdir -p "$LIBRARY"
+          docker compose up -d --wait --wait-timeout 120
+          curl -fsSI http://127.0.0.1:48960/clients/windows/download
+          curl -fsSI http://127.0.0.1:48960/clients/bazzite/download
+          key_digest=$(docker compose exec -T server sha256sum /var/lib/homearcade/pairing-key)
+          docker compose down
+          docker compose -f compose.yaml up -d --pull never --wait --wait-timeout 120
+          test "$key_digest" = "$(docker compose exec -T server sha256sum /var/lib/homearcade/pairing-key)"
+          python - <<'PY'
+          import socket
+          from homearcade.common import DISCOVERY, PORT
+          with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+              sock.settimeout(3)
+              sock.sendto(DISCOVERY, ("127.0.0.1", PORT))
+              assert sock.recv(256) == DISCOVERY + b" 48960"
+          PY
+      - name: Show server logs on failure
+        if: failure()
+        run: docker compose logs
+      - name: Save tested image for release
+        if: github.ref_type == 'tag'
+        run: docker save homearcade:local | gzip > "${RUNNER_TEMP}/server.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: server-image
+          path: ${{ runner.temp }}/server.tar.gz
+          retention-days: 1
+
+  publish:
+    needs: [test, build, container, installed-windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-image
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          path: dist
+          merge-multiple: true
+      - name: Publish image and release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          docker load --input "$RUNNER_TEMP/server.tar.gz"
+          docker tag homearcade:local "$image"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          sed "s|homearcade:local|$image|" compose.yaml > dist/compose.yaml
+          cp .env.example dist/server.env.example
+          (cd dist && sha256sum *.whl *.tar.gz *.exe *.AppImage compose.yaml server.env.example > SHA256SUMS)
+          gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Home Arcade $TAG"

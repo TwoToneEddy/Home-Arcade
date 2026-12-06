@@ -1,0 +1,26 @@
+name: homearcade
+services:
+  server:
+    image: ${HOMEARCADE_IMAGE:-homearcade:local}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LAN_ADDRESS: ${LAN_ADDRESS:?Set LAN_ADDRESS to the server LAN IPv4 address}
+    command: ["--bind", "${LAN_ADDRESS}", "--data", "/var/lib/homearcade", "--library", "/library"]
+    volumes:
+      - type: bind
+        source: ${LIBRARY:?Set LIBRARY to the absolute path of your games directory}
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+      - server-data:/var/lib/homearcade
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://' + os.environ['LAN_ADDRESS'] + ':48960/login', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  server-data:

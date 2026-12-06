@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block title %}{{g.name or 'Add game'}}{% endblock %}
+{% macro field(key,title,required=false,hint='') %}<label>{{title}}<input name="{{key}}" {% if required %}required{% endif %} value="{{g.get(key,'')}}" placeholder="{{hint}}"></label>{% endmacro %}
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{session.csrf}}">{% endmacro %}
+{% block body %}
+<a class="crumb" href="/">← Game library</a><div class="pagehead"><h1>{{g.name or 'Add game'}}</h1></div>
+<form method="post">{{csrf()}}<div class="editor"><div class="stack">
+<section class="panel"><h2>Library entry</h2><div class="fields">{{field('name','Title',true)}}{{field('version','Version',true,'1.0')}}</div><label>Description<textarea name="description">{{g.description}}</textarea></label></section>
+<section class="panel"><h2>Game files</h2><label>Server library<select name="root">{% for r in roots %}<option value="{{loop.index0}}" {% if g.root==loop.index0 %}selected{% endif %}>{{r}}</option>{% endfor %}</select></label>
+{{field('folder','Game folder inside the library',true,'Orbit')}}{{field('exe','Launch executable inside the game folder',true,'bin/Orbit.exe')}}
+<label>Launch arguments <small>One JSON string per argument.</small><input class="code" name="args" value='{{g.get("args",[])|tojson}}'></label></section>
+<section class="panel"><h2>Installation and saves</h2><label>Prerequisite installers <small>List installers in run order using paths inside the game folder.</small><textarea class="code" name="prerequisites" placeholder='[{"exe":"redist/setup.exe","args":["/quiet"]}]'>{{g.get('prerequisites',[])|tojson}}</textarea></label>
+<label>Save directories <small>Leave blank for automatic detection. For a custom path, start each line with GAME, DOCUMENTS, SAVEDGAMES, LOCALAPPDATA or APPDATA and a slash.</small><textarea class="code" name="saves" placeholder="DOCUMENTS/My Games/Orbit">{{g.get('saves',[])|join('\n')}}</textarea></label></section></div>
+<aside class="panel"><h2>Artwork</h2><p>Use image paths inside the game folder. Empty slots use title artwork.</p>{% for k in ['cover','banner','logo','icon'] %}<label>{{k|title}}<input name="{{k}}" value="{{g.get('art',{}).get(k,'')}}"></label>{% endfor %}</aside></div>
+<div class="actions"><a class="button secondary" href="/">Cancel</a><button>Publish version</button></div></form>
+{% if g.id %}<section class="panel history"><h2>Save history</h2>{% for s in history %}<div class="save"><div><a href="/history/{{g.id}}/{{s.id}}">Save #{{s.id}} (.zip)</a><div class="meta">{{s.created}} UTC · {{s.label}}</div></div>
+{% if s.id==head %}<strong>Current</strong>{% else %}<form method="post" action="/restore/{{g.id}}/{{s.id}}">{{csrf()}}<button class="secondary">Restore #{{s.id}}</button></form>{% endif %}</div>{% else %}<p>No saves uploaded yet.</p>{% endfor %}</section>
+<form class="actions" method="post" action="/remove/{{g.id}}" onsubmit="return confirm('Remove this library entry? Source files and stored saves are retained.')">{{csrf()}}<button class="danger">Remove library entry</button></form>{% endif %}<script defer src="/static/editor.js"></script>{% endblock %}

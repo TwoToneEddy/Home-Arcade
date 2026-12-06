@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "homearcade"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["requests>=2.31,<3", "filelock>=3.12,<4", "Pillow>=10.1", "psutil>=5.9", "vdf>=3.4,<4"]
+
+[project.optional-dependencies]
+desktop = ["PySide6-Essentials>=6.8.3,<6.9"]
+server = ["Flask>=3,<4", "waitress>=3,<4"]
+
+[project.scripts]
+homearcade = "homearcade.client:main"
+homearcade-server = "homearcade.server:main"
+
+[tool.setuptools.packages.find]
+include = ["homearcade*"]
+
+[tool.setuptools.package-data]
+homearcade = ["templates/*.html", "static/*"]

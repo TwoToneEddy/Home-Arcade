@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Home Arcade
+Exec=HomeArcade
+Icon=homearcade
+Categories=Game;
+Terminal=false

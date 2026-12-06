@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block title %}Server sign-in{% endblock %}
+{% block body %}<section class="hero login"><h1>Open your library</h1><p>Sign in to manage games and restore saves.</p>
+<form method="post"><label>Server pairing key<input type="password" name="token" required autocomplete="current-password"></label>
+{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}<button>Sign in</button></form></section>{% endblock %}

@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block title %}Get the app{% endblock %}
+{% block body %}<section class="hero"><h1>Get Home Arcade</h1><p>Install the client on your device, then connect with your server’s pairing key.</p></section>
+<div class="columns install-panels">{% for platform,title,steps in [('windows','Windows','Run the installer, then open Home Arcade from Start.'),('bazzite','Bazzite','In Desktop Mode, allow the AppImage to run as a program and open it. Home Arcade will appear in your applications menu.')] %}
+<section class="panel"><h2>{{title}}</h2><p>{{steps}}</p>{% if available[platform] %}<a class="button" href="{{url_for('download_client',platform=platform)}}">Download {{'installer' if platform=='windows' else 'AppImage'}}</a>{% else %}<p class="intro">Download the {{title}} client from this project’s GitHub Release, or use a release server image to download it here.</p>{% endif %}</section>{% endfor %}</div>{% endblock %}

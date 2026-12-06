@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>{% block title %}Library{% endblock %} · Home Arcade</title>
+  <link rel="icon" href="{{url_for('static',filename='homearcade.png')}}">
+  <link rel="stylesheet" href="{{url_for('static',filename='style.css')}}">
+</head>
+<body>
+<header class="mast"><div class="rail mast-inner">
+  <a class="brand" href="/"><img width="36" height="36" src="/static/homearcade.png" alt="">Home Arcade</a>
+  <nav aria-label="Main navigation"><a {% if request.endpoint in ['index','edit'] %}aria-current="page"{% endif %} href="/">Library</a><a {% if request.endpoint=='clients' %}aria-current="page"{% endif %} href="/clients">Get the app</a></nav>
+</div></header>
+<main class="rail">{% block body %}{% endblock %}</main>
+</body></html>

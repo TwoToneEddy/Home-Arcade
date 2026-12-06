@@ -1,0 +1,20 @@
+[Unit]
+Description=Home Arcade LAN game library
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=homearcade
+UMask=0077
+EnvironmentFile=/etc/homearcade.env
+ExecStart=/opt/homearcade/.venv/bin/homearcade-server --data /var/lib/homearcade --bind ${LAN_ADDRESS} --library ${LIBRARY}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
