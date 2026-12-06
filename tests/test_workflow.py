@@ -220,7 +220,7 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertFalse(call("catalog")["games"][0]["installed"])
             call("install")
             self.assertTrue(call("catalog")["games"][0]["pending"])
-            self.assertEqual(call("shortcut")["directory"], str(self.dest))
+            self.assertTrue(self.dest.samefile(call("shortcut")["directory"]))
             appid = 0x99001234
             self.assertTrue(Path(call("attach", appid=appid)).is_file())
             call("ready", appid=appid)
@@ -250,11 +250,13 @@ class LibraryWorkflow(unittest.TestCase):
 
         def native(cmd, **kwargs):
             profile = Path(cmd[cmd.index("--profile") + 1])
-            self.assertEqual(profile, self.dest / ".homearcade/profile")
+            self.assertEqual(
+                profile.resolve(), (self.dest / ".homearcade/profile").resolve()
+            )
             if "build" in cmd:
                 source = Path(cmd[cmd.index("--game") + 1])
                 self.assertEqual(source.read_bytes(), b"local source fixture")
-                self.assertEqual(source.parent, self.dest)
+                self.assertTrue(source.parent.samefile(self.dest))
             else:
                 save = profile / "saves/save/slot"
                 save.parent.mkdir(parents=True, exist_ok=True)
