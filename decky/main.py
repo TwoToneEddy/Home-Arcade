@@ -93,6 +93,7 @@ class Plugin:
     async def request(self, payload):
         if payload.get("action") not in {
             "catalog",
+            "download_plugin",
             "discover_hosts",
             "pair_request",
             "pair_status",

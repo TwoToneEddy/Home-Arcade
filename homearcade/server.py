@@ -192,6 +192,10 @@ def create_app(roots, state, token, imports=None):
             abort(404)
         return send_file(downloads / installers[platform], as_attachment=True)
 
+    @app.get("/decky")
+    def decky_download():
+        return download_client("decky")
+
     art_cache = state / "steam-artwork"
 
     def game_file(g, name):

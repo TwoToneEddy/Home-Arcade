@@ -234,6 +234,12 @@ function Panel() {
           <PanelSectionRow><TextField label="Server URL" value={server} placeholder="http://192.168.1.20:48960" onChange={e=>setServer(e.target.value)} /></PanelSectionRow>
           {btn("Request pairing",()=>pairHost(server),!server)}
         </> : btn("Enter address manually",async()=>setManual(true))}
+        {lib?.paired && btn("Save plugin ZIP",async()=>{
+          setMessage("Downloading the plugin from your paired server…");
+          const path = await rpc<string>("download_plugin");
+          setPairing(false);
+          setMessage(`Saved to ${path}. Open Decky settings → Developer → Install Plugin from ZIP File.`);
+        })}
         {lib?.paired && btn("Cancel",async()=>setPairing(false))}
       </> : lib?.paired ? <>
         {btn("Refresh library",refresh)}
@@ -271,5 +277,5 @@ function Panel() {
 
 export default definePlugin(() => ({
   name:"Home Arcade", titleView:<span>Home Arcade</span>, content:<Panel/>,
-  icon:<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 19 10 4h4l8 15h-4l-6-11-6 11zm7 0 3-6 3 6z"/></svg>
+  icon:<svg width="1em" height="1em" style={{display:"block",flexShrink:0}} aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor"><path d="M2 19 10 4h4l8 15h-4l-6-11-6 11zm7 0 3-6 3 6z"/></svg>
 }));

@@ -4,7 +4,9 @@ import base64
 import hashlib
 import secrets
 import socket
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -160,6 +162,30 @@ def pair_device(action, request, c, pending_file):
         return status
 
 
+def download_plugin(c):
+    if not c.config["key"]:
+        raise ValueError("Pair with a Home Arcade server first.")
+    target = Path.home() / "Downloads" / "HomeArcade-Decky.zip"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    url = c.config["server"].rstrip("/") + "/clients/decky/download"
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        temp = Path(directory) / target.name
+        with requests.get(url, stream=True, timeout=(5, 30)) as response:
+            if response.status_code == 404:
+                raise ValueError("The paired server has no Decky plugin ZIP installed.")
+            response.raise_for_status()
+            with temp.open("wb") as output:
+                for chunk in response.iter_content(256 * 1024):
+                    output.write(chunk)
+        with zipfile.ZipFile(temp) as archive:
+            for name in ("plugin.json", "dist/index.js", "bin/HomeArcade.AppImage"):
+                archive.getinfo("Home Arcade/" + name)
+            if archive.testzip():
+                raise ValueError("The plugin ZIP was damaged during download. Try again.")
+        temp.replace(target)
+    return str(target)
+
+
 def dispatch(request):
     action = request["action"]
     c = client.Client()
@@ -176,6 +202,8 @@ def dispatch(request):
             "Switch to the Steam account selected in Home Arcade settings."
         )
     c.config["account"] = account
+    if action == "download_plugin":
+        return download_plugin(c)
     if action == "discover_hosts":
         return discover_hosts()
     pending_file = client.HOME / f"deck-pair-{account}.json"

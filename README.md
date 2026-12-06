@@ -132,10 +132,10 @@ Use **Refresh** to see published updates. **Install update** transfers changed g
 
 On a Steam Deck or Bazzite x86-64 device with Decky Loader installed:
 
-1. Open the Quick Access menu → Decky → Settings. Enable **Developer mode**, open **Developer**, and choose **Install Plugin from URL**. Enter `http://<server-ip>:48960/clients/decky/download`. Alternatively, download **HomeArcade-Decky.zip** from **Get the app** or the GitHub Release and choose **Install Plugin from ZIP File**.
+1. Open the Quick Access menu → Decky → Settings. Enable **Developer mode**, open **Developer**, and choose **Install Plugin from URL**. Enter `http://<server-ip>:48960/decky`. Alternatively, download **HomeArcade-Decky.zip** from **Get the app** or the GitHub Release and choose **Install Plugin from ZIP File**.
 2. Open **Home Arcade** in Quick Access. It automatically scans the LAN. Tap **Pair with** beside your server. On your phone or computer, open the Home Arcade server library page, match the displayed code and tap **Approve device**. The Deck connects automatically. Requests expire after three minutes. If discovery is blocked, **Enter address manually** uses the same approval flow. An already paired Deck skips setup.
 
-   For an existing installation, update the server first, then install the new Decky ZIP over the existing plugin using step 1. The new flow requires v0.1.6 or later on both sides.
+   For updates, update the server first. In Home Arcade v0.1.9 or later, choose **Server settings → Save plugin ZIP**. In Decky settings, choose **Developer → Install Plugin from ZIP File** and select **Downloads/HomeArcade-Decky.zip**. You can install over the existing plugin. For older plugins, use step 1 once. Servers older than v0.1.9 serve the ZIP at `/clients/decky/download`.
 3. Select a game and choose **Install game**. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
 4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. Use **Repair Steam shortcut and artwork** for an existing launcher shortcut or an interrupted installation. Decky applies artwork to the live Steam library. **Refresh Steam artwork and shortcut** reapplies it later without downloading game files.
 
@@ -143,11 +143,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.8` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.9` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.8
-git push origin v0.1.8
+git tag v0.1.9
+git push origin v0.1.9
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
