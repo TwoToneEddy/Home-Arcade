@@ -199,3 +199,84 @@ class LibraryWorkflow(unittest.TestCase):
             game["revision"],
         )
         self.assertEqual(save.read_bytes(), b"next checkpoint")
+
+    def test_live_steam_install_update_and_uninstall(self):
+        from homearcade.common import write_json
+        from homearcade.decky import dispatch
+
+        write_json(self.home / "settings.json", self.c.config)
+        gid = self.gid
+
+        def call(action, **kwargs):
+            return dispatch(dict(action=action, gid=gid, account="10", **kwargs))
+
+        shortcuts = self.profile / "shortcuts.vdf"
+        original = vdf.binary_dumps({"shortcuts": {"0": {"AppName": "Unrelated"}}})
+        shortcuts.write_bytes(original)
+        with patch(
+            "homearcade.steam.ensure_closed",
+            side_effect=AssertionError("Steam must stay open"),
+        ):
+            self.assertFalse(call("catalog")["games"][0]["installed"])
+            call("install")
+            self.assertTrue(call("catalog")["games"][0]["pending"])
+            self.assertEqual(call("shortcut")["directory"], str(self.dest))
+            appid = 0x99001234
+            self.assertTrue(Path(call("attach", appid=appid)).is_file())
+            call("ready", appid=appid)
+            self.form["version"] = "2"
+            self.admin.post("/edit/" + gid, data=self.form)
+            self.assertTrue(call("catalog")["games"][0]["update"])
+            call("update")
+            self.assertEqual(call("shortcut")["appid"], appid)
+            call("uninstall")
+            self.assertFalse(self.dest.exists())
+            self.assertEqual(call("catalog")["removals"][0]["appid"], appid)
+            call("removed")
+            self.assertFalse(call("catalog")["removals"])
+            self.assertFalse(list((self.profile / "grid").glob("*.png")))
+        self.assertEqual(shortcuts.read_bytes(), original)
+
+    def test_longshot_is_built_at_final_path_and_synced(self):
+        from homearcade import runtimes
+        from homearcade.sync import directories
+        from subprocess import CompletedProcess
+
+        (self.source / "own game.nup").write_bytes(b"local source fixture")
+        self.form.update(runtime="longshot", exe="", saves="")
+        self.assertEqual(
+            self.admin.post("/edit/" + self.gid, data=self.form).status_code, 302
+        )
+
+        def native(cmd, **kwargs):
+            profile = Path(cmd[cmd.index("--profile") + 1])
+            self.assertEqual(profile, self.dest / ".homearcade/profile")
+            if "build" in cmd:
+                source = Path(cmd[cmd.index("--game") + 1])
+                self.assertEqual(source.read_bytes(), b"local source fixture")
+                self.assertEqual(source.parent, self.dest)
+            else:
+                save = profile / "saves/save/slot"
+                save.parent.mkdir(parents=True, exist_ok=True)
+                save.write_bytes(b"routed save")
+            return CompletedProcess(cmd, 0)
+
+        with (
+            patch.object(runtimes, "artifact", return_value=self.source / "Game.exe"),
+            patch.object(runtimes.subprocess, "run", side_effect=native) as run,
+            patch(
+                "homearcade.steam.run_exe", side_effect=AssertionError("native runtime")
+            ),
+        ):
+            self.install()
+            self.assertEqual(self.c.play(self.gid), 0)
+            self.assertEqual(run.call_count, 2)
+        local = read_json(self.state / "installed.json")
+        self.assertIn(
+            runtimes.SAVE_RULES["longshot"],
+            directories(local["game"], self.state, self.dest),
+        )
+        self.assertGreater(self.c.api("GET", f"/api/{self.gid}/head").json(), 0)
+        self.assertEqual(
+            (self.source / "own game.nup").read_bytes(), b"local source fixture"
+        )

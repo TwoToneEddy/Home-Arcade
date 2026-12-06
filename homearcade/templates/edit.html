@@ -6,7 +6,9 @@
 <form method="post">{{csrf()}}<div class="editor"><div class="stack">
 <section class="panel"><h2>Library entry</h2><div class="fields">{{field('name','Title',true)}}{{field('version','Version',true,'1.0')}}</div><label>Description<textarea name="description">{{g.description}}</textarea></label></section>
 <section class="panel"><h2>Game files</h2><label>Server library<select name="root">{% for r in roots %}<option value="{{loop.index0}}" {% if g.root==loop.index0 %}selected{% endif %}>{{r}}</option>{% endfor %}</select></label>
-{{field('folder','Game folder inside the library',true,'Orbit')}}{{field('exe','Launch executable inside the game folder',true,'bin/Orbit.exe')}}
+{{field('folder','Game folder inside the library',true,'Orbit')}}<label>Launch method<select name="runtime" id="runtime">{% for value,title in [('windows','Windows executable'),('longshot','Longshot'),('lantern','Lantern Engine')] %}<option value="{{value}}" {% if g.get('runtime','windows')==value %}selected{% endif %}>{{title}}</option>{% endfor %}</select></label>
+<div id="game-exe">{{field('exe','Launch executable inside the game folder',false,'bin/Orbit.exe')}}</div>
+<p id="runtime-hint" class="intro" hidden></p>
 <label>Launch arguments <small>One JSON string per argument.</small><input class="code" name="args" value='{{g.get("args",[])|tojson}}'></label></section>
 <section class="panel"><h2>Installation and saves</h2><label>Prerequisite installers <small>List installers in run order using paths inside the game folder.</small><textarea class="code" name="prerequisites" placeholder='[{"exe":"redist/setup.exe","args":["/quiet"]}]'>{{g.get('prerequisites',[])|tojson}}</textarea></label>
 <label>Save directories <small>Leave blank for automatic detection. For a custom path, start each line with GAME, DOCUMENTS, SAVEDGAMES, LOCALAPPDATA or APPDATA and a slash.</small><textarea class="code" name="saves" placeholder="DOCUMENTS/My Games/Orbit">{{g.get('saves',[])|join('\n')}}</textarea></label></section></div>

@@ -4,12 +4,15 @@ import time
 import zipfile
 from pathlib import Path
 
+from .runtimes import SAVE_RULES
 from .common import atomic, inside, read_json, relative, write_json
 
 
 def locations(game):
     if game["saves"]:
         return game["saves"]
+    if game.get("runtime") in SAVE_RULES:
+        return [SAVE_RULES[game["runtime"]]]
     title = game["name"]
     rules = ["GAME/Saves", "GAME/SaveGames"]
     try:

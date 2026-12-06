@@ -10,3 +10,4 @@ dist/*
 dist/clients/*
 !dist/clients/HomeArcade.AppImage
 !dist/clients/HomeArcade-Setup.exe
+!dist/clients/HomeArcade-Decky.zip

@@ -76,6 +76,18 @@ jobs:
             sudo apt-get install -y nsis
           fi
           bash "deploy/client/$PLATFORM.sh"
+      - uses: actions/setup-node@v4
+        if: matrix.platform == 'linux'
+        with:
+          node-version: '22'
+      - name: Build Decky plugin with the packaged client
+        if: matrix.platform == 'linux'
+        working-directory: decky
+        run: |
+          npm ci
+          npm run build
+          python package_plugin.py
+          unzip -t ../dist/clients/HomeArcade-Decky.zip
       - name: Check AppImage launcher
         if: matrix.platform == 'linux'
         env:
@@ -140,6 +152,7 @@ jobs:
           docker compose up -d --wait --wait-timeout 120
           curl -fsSI http://127.0.0.1:48960/clients/windows/download
           curl -fsSI http://127.0.0.1:48960/clients/bazzite/download
+          curl -fsSI http://127.0.0.1:48960/clients/decky/download
           key_digest=$(docker compose exec -T server sha256sum /var/lib/homearcade/pairing-key)
           docker compose down
           docker compose -f compose.yaml up -d --pull never --wait --wait-timeout 120
@@ -199,5 +212,5 @@ jobs:
           docker push "$image"
           sed "s|homearcade:local|$image|" compose.yaml > dist/compose.yaml
           cp .env.example dist/server.env.example
-          (cd dist && sha256sum *.whl *.tar.gz *.exe *.AppImage compose.yaml server.env.example > SHA256SUMS)
+          (cd dist && sha256sum *.whl *.tar.gz *.exe *.AppImage *.zip compose.yaml server.env.example > SHA256SUMS)
           gh release create "$TAG" dist/* --verify-tag --generate-notes --title "Home Arcade $TAG"

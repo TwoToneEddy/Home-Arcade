@@ -1,0 +1,251 @@
+"""Native launch methods for games distributed as source data rather than Windows apps."""
+
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+
+import requests
+from filelock import FileLock
+
+from .common import digest, inside
+
+LONGSHOT = "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.0.0/longshot-builder-v4.0.0-"
+LANTERN = "https://github.com/Awakenchan/LanternEngine/releases/download/v0.9.43/LanternEngine-v0.9.43-"
+# Hashes from Longshot's release SHA256SUMS and GitHub's Lantern release asset digests.
+ASSETS = {
+    "longshot": {
+        "windows": (
+            LONGSHOT + "windows-x64.exe",
+            "24645e9f4042b2c970f933a55752fd1adc5db5710a0fe7b1a602d991777f23ac",
+        ),
+        "linux": (
+            LONGSHOT + "linux-x64",
+            "71a5acf3ea699ad13ba95f805b5793211a6d16a3bcd61275ac0992786b867861",
+        ),
+    },
+    "lantern": {
+        "windows": (
+            LANTERN + "win64.zip",
+            "8d23c3ff3e43bd0778695313964ab06d59ca38b40a4c2613d56f329f631bb309",
+        ),
+        "linux": (
+            LANTERN + "linux-x64.tar.gz",
+            "3d9fb6a2833049c7a6fac0060e83606e932cf9267d711250df002f437bbed303",
+        ),
+    },
+}
+SAVE_RULES = {
+    "longshot": "GAME/.homearcade/profile/saves/save",
+    "lantern": "GAME/.homearcade/user/savedata",
+}
+
+
+def game_input(kind, files):
+    """Find exactly one upstream input in the published manifest. Empty string means root."""
+    paths = [Path(name) for name in files]
+    if any(p.parts[0].casefold() == ".homearcade" for p in paths):
+        raise ValueError("The .homearcade folder is reserved for client runtime files")
+    if kind == "longshot":
+        matches = {p for p in paths if p.suffix.lower() in (".nup", ".nx")}
+        parents = {parent for p in paths for parent in p.parents}
+        matches.update(
+            p.parent
+            for p in parents
+            if p.name == "romfs" and p.parent / "exefs" in parents
+        )
+        expected = "a .nup or .nx file, or one folder containing romfs and exefs"
+    elif kind == "lantern":
+        matches = {p.parent for p in paths if p.name == "eboot.bin"}
+        expected = "one Bloodborne game folder containing eboot.bin"
+    else:
+        raise ValueError("Unknown launch method")
+    if len(matches) != 1:
+        raise ValueError(
+            f"Select a game folder containing exactly one supported input: {expected}"
+        )
+    path = matches.pop()
+    return "" if path == Path(".") else path.as_posix()
+
+
+def artifact(cache, url, sha, report):
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / sha
+    with FileLock(cache / (sha + ".lock")):
+        if path.is_file() and digest(path) == sha:
+            return path
+        part = path.with_suffix(".part")
+        report("Downloading the official runtime…")
+        start = part.stat().st_size if part.exists() else 0
+        with requests.get(
+            url,
+            stream=True,
+            timeout=(10, 90),
+            headers={"Range": f"bytes={start}-"} if start else {},
+        ) as response:
+            if response.status_code == 416:
+                if digest(part) == sha:
+                    part.replace(path)
+                    return path
+                part.unlink()
+                raise ValueError("Runtime download changed. Retry installation.")
+            response.raise_for_status()
+            append = start and response.status_code == 206
+            if append and not response.headers.get("Content-Range", "").startswith(
+                f"bytes {start}-"
+            ):
+                raise ValueError("Invalid runtime download range")
+            with part.open("ab" if append else "wb") as out:
+                for block in response.iter_content(1024**2):
+                    out.write(block)
+        if digest(part) != sha:
+            part.unlink()
+            raise ValueError("Runtime checksum does not match the official release")
+        part.replace(path)
+    return path
+
+
+def unpack_lantern(archive, target, system):
+    """Both releases wrap the payload in a folder; Windows stores backslash paths."""
+    prefix = "BloodbornePC/" if system == "windows" else "LanternEngine/"
+
+    def output(name):
+        name = name.replace("\\", "/")
+        if not name.startswith(prefix):
+            raise ValueError("Unexpected Lantern Engine archive layout")
+        dest = inside(target, name[len(prefix) :])
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        return dest
+
+    if system == "windows":
+        with zipfile.ZipFile(archive) as z:
+            for member in z.infolist():
+                if not member.filename.endswith(("/", "\\")):
+                    with (
+                        z.open(member) as src,
+                        output(member.filename).open("xb") as dst,
+                    ):
+                        shutil.copyfileobj(src, dst)
+    else:
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar:
+                if member.isdir():
+                    continue
+                if not member.isfile():
+                    raise ValueError(
+                        "Unexpected link or special file in Lantern Engine archive"
+                    )
+                dest = output(member.name)
+                with tar.extractfile(member) as src, dest.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                if member.mode & 0o111:
+                    dest.chmod(0o755)
+
+
+def host_environment():
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False) and os.name != "nt":
+        if env.get("LD_LIBRARY_PATH_ORIG"):
+            env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+def native_system():
+    if platform.machine().lower() not in {"amd64", "x86_64"} or sys.platform not in {
+        "linux",
+        "win32",
+    }:
+        raise ValueError("This game runtime requires 64-bit Windows or x86-64 Linux")
+    return "windows" if os.name == "nt" else "linux"
+
+
+def install(game, dest, state, cache, report):
+    kind = game["runtime"]
+    system = native_system()
+    url, sha = ASSETS[kind][system]
+    root = inside(dest, ".homearcade")
+    root.mkdir(exist_ok=True)
+    asset = artifact(cache, url, sha, report)
+    if kind == "longshot":
+        program = root / ("Longshot.exe" if system == "windows" else "Longshot")
+        shutil.copyfile(asset, program)
+        program.chmod(0o755)
+        source = inside(dest, game["game_input"]) if game["game_input"] else dest
+        report(
+            "Building Longshot from your game files. The first build can take several minutes…"
+        )
+        log = state / "runtime-setup.log"
+        with log.open("wb") as output:
+            result = subprocess.run(
+                [
+                    str(program),
+                    "build",
+                    "--game",
+                    str(source),
+                    "--profile",
+                    str(root / "profile"),
+                    "--builds-dir",
+                    str(root / "builds"),
+                    "--output",
+                    "text",
+                    "--compile-shaders",
+                    "most",
+                ],
+                cwd=root,
+                env=host_environment(),
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        if result.returncode:
+            raise RuntimeError(
+                f"Longshot setup exited with code {result.returncode}. Details: {log}"
+            )
+    else:
+        # The outer game install transaction restores the old runtime on failure.
+        engine = root / "lantern"
+        if engine.exists():
+            shutil.rmtree(engine)
+        engine.mkdir()
+        report("Installing Lantern Engine…")
+        unpack_lantern(asset, engine, system)
+
+
+def play(game, dest):
+    system = native_system()
+    root = inside(dest, ".homearcade")
+    env = host_environment()
+    if game["runtime"] == "longshot":
+        program = root / ("Longshot.exe" if system == "windows" else "Longshot")
+        cmd = [
+            str(program),
+            "--profile",
+            str(root / "profile"),
+            "--builds-dir",
+            str(root / "builds"),
+        ]
+        if game["args"]:
+            cmd += ["--", *game["args"]]
+        cwd = root
+    else:
+        engine = root / "lantern"
+        source = inside(dest, game["game_input"]) if game["game_input"] else dest
+        env.update(
+            BB_USER_DIR=str(root / "user"),
+            BB_DATA_DIR=str(root),
+            BB_GAME_DIR=str(source),
+            BB_PREBUILT="1",
+        )
+        if system == "windows":
+            cwd = engine / "engine"
+            cmd = [str(cwd / "out/bb-start.exe"), "--game-dir", str(source)]
+        else:
+            cwd = engine
+            cmd = [str(engine / "lantern.sh"), str(source)]
+        cmd += game["args"]
+    return subprocess.run(cmd, cwd=cwd, env=env).returncode

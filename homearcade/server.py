@@ -25,6 +25,7 @@ from flask import (
 from waitress import serve
 from PIL import Image
 
+from . import runtimes
 from .common import advertise, digest, inside, relative
 
 
@@ -99,7 +100,11 @@ def create_app(roots, state, token):
             json.loads(r["data"]) for r in rows("SELECT data FROM games ORDER BY rowid")
         ]
 
-    installers = {"windows": "HomeArcade-Setup.exe", "bazzite": "HomeArcade.AppImage"}
+    installers = {
+        "windows": "HomeArcade-Setup.exe",
+        "bazzite": "HomeArcade.AppImage",
+        "decky": "HomeArcade-Decky.zip",
+    }
     downloads = Path(
         os.environ.get(
             "HOMEARCADE_CLIENT_DIR",
@@ -160,13 +165,17 @@ def create_app(roots, state, token):
         try:
             f = request.form
             gid = gid or uuid.uuid4().hex
+            runtime = f.get("runtime", "windows")
+            if runtime not in ("windows", *runtimes.ASSETS):
+                raise ValueError("Unknown launch method")
             g = {
+                "runtime": runtime,
                 "id": gid,
                 "name": f["name"].strip(),
                 "version": f["version"].strip(),
                 "root": int(f["root"]),
                 "folder": relative(f["folder"]),
-                "exe": relative(f["exe"]),
+                "exe": relative(f["exe"]) if runtime == "windows" else "",
                 "description": f["description"],
                 "args": json.loads(f["args"] or "[]"),
                 "prerequisites": json.loads(f["prerequisites"] or "[]"),
@@ -187,7 +196,9 @@ def create_app(roots, state, token):
                 raise ValueError("Launch arguments must be an array of strings")
             if not isinstance(g["prerequisites"], list):
                 raise ValueError("Prerequisites must be an array")
-            required = [g["exe"], *g["art"].values()]
+            required = list(g["art"].values())
+            if runtime == "windows":
+                required.append(g["exe"])
             for p in g["prerequisites"]:
                 required.append(relative(p["exe"]))
                 if not isinstance(p.get("args", []), list) or not all(
@@ -216,6 +227,8 @@ def create_app(roots, state, token):
                         raise ValueError(f"Windows filename collision: {name}")
                     folded.add(name.casefold())
                     files[name] = [path.stat().st_size, digest(path)]
+            if runtime != "windows":
+                g["game_input"] = runtimes.game_input(runtime, files)
             if any(p not in files for p in required):
                 raise ValueError("A configured executable or artwork file is missing")
             with closing(sqlite3.connect(db)) as con, con:

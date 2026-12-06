@@ -1,6 +1,6 @@
 # Home Arcade
 
-Home Arcade serves installed Windows games from an Ubuntu machine to Windows and Bazzite clients on the same LAN. The server reads the original game folders. Each client has its own installation, Steam shortcuts and save-sync journal.
+Home Arcade serves locally sourced games from an Ubuntu machine to Windows and Bazzite clients on the same LAN. The server reads the original game folders. Each client has its own installation, Steam shortcuts and save-sync journal.
 
 Setting up the server? Start with [Docker Compose](#start-the-server-with-docker-compose), then [publish a game](#publish-a-game). If someone has already set up the server, go straight to [installing the desktop client](#install-the-desktop-client).
 
@@ -9,7 +9,7 @@ Setting up the server? Start with [Docker Compose](#start-the-server-with-docker
 On an Ubuntu server with Docker Engine and the Compose plugin, choose either a tagged release or a source checkout.
 
 - **Release (x86-64)** — Download `compose.yaml` and `server.env.example` from the same GitHub Release into an empty directory. Rename `server.env.example` to `.env`. The Compose file selects the server image for that tag, including both desktop installers. For a private GHCR package, sign in with `docker login ghcr.io` first.
-- **Source checkout** — Copy `.env.example` to `.env`. Compose automatically uses `compose.override.yaml` to build the local source. To offer client downloads, place the release’s `HomeArcade-Setup.exe` and `HomeArcade.AppImage` in `dist/clients/` before building.
+- **Source checkout** — Copy `.env.example` to `.env`. Compose automatically uses `compose.override.yaml` to build the local source. To offer client downloads, place the release’s `HomeArcade-Setup.exe`, `HomeArcade.AppImage` and optional `HomeArcade-Decky.zip` in `dist/clients/` before building.
 
 Edit `.env` to match the server. The games directory must already exist and its contents must be readable by container UID 10001.
 
@@ -46,7 +46,7 @@ LAN_ADDRESS=192.168.1.20
 LIBRARY="/srv/Windows Games"
 ```
 
-To serve the desktop installers from the native service, copy `HomeArcade-Setup.exe` and `HomeArcade.AppImage` from the GitHub Release into `/opt/homearcade/dist/clients/`. Give the service read access and add this line to `/etc/homearcade.env`:
+To serve the desktop installers from the native service, copy the desired downloads (`HomeArcade-Setup.exe`, `HomeArcade.AppImage`, `HomeArcade-Decky.zip`) from the GitHub Release into `/opt/homearcade/dist/clients/`. Give the service read access and add this line to `/etc/homearcade.env`:
 
 ```ini
 HOMEARCADE_CLIENT_DIR=/opt/homearcade/dist/clients
@@ -79,6 +79,17 @@ Enter the actual game executable so the launcher can wait until gameplay ends. U
 
 Choose **Publish version** after changing source files, settings or artwork. Publishing hashes the files and assigns an update revision, even when the display version stays the same. Keep the published source tree available and stable during transfers. Removing an entry unregisters it from the catalog.
 
+### Longshot and Lantern Engine
+
+Choose **Add game**, enter the folder holding your own game files on the server HDD, and choose **Launch method**. The executable field disappears for these two methods. Publish the entry as usual. The client copies the game data through the normal verified download, then fetches the official x86-64 runtime for its operating system. First setup needs internet access. Subsequent installs can reuse verified runtime downloads.
+
+| Launch method | What belongs in the server folder | What happens on the client |
+| --- | --- | --- |
+| Longshot | One supported `.nup` or `.nx`, or one dump containing both `romfs/` and `exefs/`. | Runs the official v4.0.0 builder locally, using its Windows executable or native Linux binary. The first build may take 10–20 minutes or longer. Home Arcade keeps a dedicated profile and launches the resulting game through Longshot. |
+| Lantern Engine by Awaken | Your Bloodborne CUSA03173 dump with update 1.09 and one game folder containing `eboot.bin`. | Installs the official v0.9.43 Windows or Linux package and passes the local game folder to its native launch command. Linux requires Vulkan and a system `python3`. |
+
+Home Arcade selects save directories for both methods and syncs them through the existing save history. For a failed Longshot build, the client reports the location of `runtime-setup.log`. Check game-version and hardware requirements in the upstream guides. [Longshot installation](https://longshot.magicbean.dev/install/) · [Longshot build options](https://longshot.magicbean.dev/settings/advanced/) · [Lantern Engine](https://github.com/Awakenchan/LanternEngine)
+
 ## Install the desktop client
 
 On the client machine, open **Get the app** at `http://<server-ip>:48960/clients`. You can download the installer before signing in. Both x86-64 downloads also ship as GitHub Release assets. Each includes its own Python runtime and graphical toolkit.
@@ -92,6 +103,17 @@ Select a game cover and choose **Install game**. Exit Steam completely while ins
 
 Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
 
+## Install in Gaming Mode with Decky Loader
+
+On a Bazzite x86-64 device with Decky Loader installed:
+
+1. Open the Quick Access menu → Decky → Settings. Enable **Developer mode**, open **Developer**, and choose **Install Plugin from URL**. Enter `http://<server-ip>:48960/clients/decky/download`. Alternatively, download **HomeArcade-Decky.zip** from **Get the app** or the GitHub Release and choose **Install Plugin from ZIP File**.
+2. Open **Home Arcade** in Quick Access. Choose **Find server**, enter the server pairing key, and choose **Connect**. The ZIP includes its own client. If the desktop client is already paired on this account, the plugin uses its settings and installs.
+3. Select a game and choose **Install game**. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
+4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. If interrupted after the files finish, use **Finish Steam setup** or **Finish removing** in the panel.
+
+The plugin uses the current Steam account and the same default game folder as the desktop client. Its game selector also lists cached installs when the server is offline.
+
 ## Tagged releases
 
 To publish the first release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.0` in `pyproject.toml`, run:
@@ -101,7 +123,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both clients, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
+For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
 
 ## Saves and recovery
 
@@ -122,7 +144,7 @@ Server state lives in `/var/lib/homearcade` with the supplied service. Stop the 
 
 Install the server extra, then run `python -m unittest discover -s tests -v` from the repository. The integration tests use temporary libraries, Steam profiles and an HTTP server on loopback.
 
-The later-phase Gaming Mode library browser is deferred. Game installation and management use the desktop client.
+To build the Decky ZIP locally, build the Linux AppImage with `deploy/client/linux.sh` first (see the Linux clients job for its dependencies). Then run `npm ci`, `npm run build` and `python3.12 package_plugin.py` inside `decky/`. The result is `dist/clients/HomeArcade-Decky.zip` at the repository root.
 
 <details><summary>Interface artwork</summary>
 

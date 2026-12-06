@@ -73,3 +73,18 @@ function addPrerequisite(data, focus) {
 }
 JSON.parse(prereqInput.value).forEach(data => addPrerequisite(data, false));
 prerequisites.append(addButton('Add installer', () => addPrerequisite({exe: ''}, true)));
+
+const runtime = document.querySelector('#runtime');
+const executable = document.querySelector('#game-exe');
+const runtimeHint = document.querySelector('#runtime-hint');
+function showLaunchMethod() {
+  const standard = runtime.value === 'windows';
+  executable.hidden = !standard;
+  executable.querySelector('input').required = standard;
+  runtimeHint.hidden = standard;
+  runtimeHint.textContent = runtime.value === 'longshot'
+    ? 'Use a folder with one supported .nup or .nx file, or one romfs/exefs dump. Longshot builds on each client.'
+    : 'Use your Bloodborne CUSA03173 v1.09 game folder containing eboot.bin. The client installs Lantern Engine for its platform.';
+}
+runtime.addEventListener('change', showLaunchMethod);
+showLaunchMethod();

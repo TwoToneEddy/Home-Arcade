@@ -11,6 +11,7 @@ from filelock import FileLock
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .common import atomic, inside
+from .runtimes import host_environment
 
 SLOTS = {
     "cover": ("p", (600, 900)),
@@ -51,12 +52,7 @@ def ensure_closed():
 def run_exe(config, state, folder, name, args):
     exe = inside(folder, name)
     cmd = [str(exe), *args]
-    env = os.environ.copy()
-    if getattr(sys, "frozen", False) and os.name != "nt":
-        if env.get("LD_LIBRARY_PATH_ORIG"):
-            env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
-        else:
-            env.pop("LD_LIBRARY_PATH", None)
+    env = host_environment()
     if os.name != "nt":
         root = Path(config["steam"])
         candidates = sorted(
@@ -157,6 +153,43 @@ def launcher_command(action, gid):
     return [str(exe), "-m", "homearcade.client", action, gid]
 
 
+def write_grid(grid, appid, game, folder):
+    grid.mkdir(exist_ok=True)
+    for slot, (suffix, size) in SLOTS.items():
+        image = artwork(game, slot, size, folder)
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+        atomic(grid / f"{appid}{suffix}.png", buf.getvalue())
+        if slot == "banner":
+            buf = io.BytesIO()
+            ImageOps.fit(image, (920, 430)).save(buf, format="PNG")
+            atomic(grid / f"{appid}.png", buf.getvalue())
+
+
+def remove_grid(grid, appid):
+    for suffix in ["", *(s[0] for s in SLOTS.values())]:
+        (grid / f"{appid}{suffix}.png").unlink(missing_ok=True)
+
+
+def owns_shortcut(entry, gid):
+    fields = {k.lower(): v for k, v in entry.items()}
+    return "homearcade-" + gid in fields.get("tags", {}).values() or (
+        fields.get("launchoptions") == "play " + gid
+        and Path(fields.get("exe", "").strip('"')).name
+        in {"HomeArcade.AppImage", "HomeArcade-Decky.AppImage"}
+    )
+
+
+def managed_appid(config, gid):
+    dest = profile(config) / "shortcuts.vdf"
+    if dest.is_file():
+        entries = vdf.binary_loads(dest.read_bytes(), mapper=dict)["shortcuts"]
+        for entry in entries.values():
+            if owns_shortcut(entry, gid):
+                return entry["appid"] & 0xFFFFFFFF
+    return None
+
+
 def shortcut(config, game, folder, remove=False):
     ensure_closed()
     directory = profile(config)
@@ -169,23 +202,19 @@ def shortcut(config, game, folder, remove=False):
             else {"shortcuts": {}}
         )
         entries = list(data["shortcuts"].values())
-        owned = [s for s in entries if tag in s.get("tags", {}).values()]
+        owned = [s for s in entries if owns_shortcut(s, game["id"])]
         entries = [s for s in entries if s not in owned]
-        appid = zlib.crc32(tag.encode()) | 0x80000000
+        appid = (
+            (owned[0]["appid"] & 0xFFFFFFFF)
+            if owned
+            else (zlib.crc32(tag.encode()) | 0x80000000)
+        )
         if any(s.get("appid", 0) & 0xFFFFFFFF == appid for s in entries):
             raise ValueError("Steam shortcut ID already in use")
         grid = directory / "grid"
         grid.mkdir(exist_ok=True)
         if not remove:
-            for slot, (suffix, size) in SLOTS.items():
-                image = artwork(game, slot, size, folder)
-                buf = io.BytesIO()
-                image.save(buf, format="PNG")
-                atomic(grid / f"{appid}{suffix}.png", buf.getvalue())
-                if slot == "banner":
-                    buf = io.BytesIO()
-                    ImageOps.fit(image, (920, 430)).save(buf, format="PNG")
-                    atomic(grid / f"{appid}.png", buf.getvalue())
+            write_grid(grid, appid, game, folder)
             exe, *options = launcher_command("play", game["id"])
             entries.append(
                 {
@@ -207,5 +236,4 @@ def shortcut(config, game, folder, remove=False):
             atomic(dest.with_suffix(".vdf.bak"), dest.read_bytes())
         atomic(dest, vdf.binary_dumps(data))
         if remove:
-            for suffix in ["", *(s[0] for s in SLOTS.values())]:
-                (grid / f"{appid}{suffix}.png").unlink(missing_ok=True)
+            remove_grid(grid, appid)

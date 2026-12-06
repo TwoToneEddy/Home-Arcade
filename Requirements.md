@@ -9,7 +9,7 @@ A self-hosted game library service. An always-on Ubuntu server holds a library o
 - Single user.
 - Local network only.
 - Non-Steam, locally sourced games only.
-- All games are Windows binaries; Bazzite clients run them through Proton.
+- Ordinary games are Windows binaries; Bazzite clients run them through Proton. Longshot and Lantern Engine use native, platform-specific runtimes with locally supplied game data.
 
 ## Server
 
@@ -46,7 +46,7 @@ A self-hosted game library service. An always-on Ubuntu server holds a library o
 3. On Bazzite, the game is set up to run with Proton automatically.
 4. When a game is uninstalled, its Steam entry is removed.
 5. Games launched from Steam, including Gaming Mode on Bazzite, get save syncing automatically.
-6. Desirable (later phase): browse and install games from inside Steam Gaming Mode on Bazzite, without switching to desktop mode.
+6. Browse and manage games in Steam Gaming Mode on Bazzite through an optional Decky Loader plugin.
 
 ## Save Sync (local equivalent of Steam Cloud)
 

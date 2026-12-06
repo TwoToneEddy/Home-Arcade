@@ -1,0 +1,196 @@
+import { callable, definePlugin } from "@decky/api";
+import { ButtonItem, DropdownItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
+import { useEffect, useRef, useState } from "react";
+
+type Game = {id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
+type Removal = {id: string; name: string; appid?: number};
+type Library = {paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
+type Shortcut = {name: string; exe: string; directory: string; options: string; appid?: number};
+type Job = {id: string; gid: string; account: string; action: string; state: string; message: string};
+const request = callable<[Record<string, unknown>], unknown>("request");
+const start = callable<[string,string,string], Job>("start");
+const status = callable<[], Job | null>("status");
+const acknowledge = callable<[string], void>("acknowledge");
+
+function account() {
+  const steamID = window.App?.m_CurrentUser?.strSteamID;
+  if (!steamID) throw new Error("Sign in to Steam to use Home Arcade.");
+  return String(BigInt(steamID) & 0xffffffffn);
+}
+function rpc<T>(action: string, fields: Record<string, unknown> = {}) {
+  return request({ action, ...fields, account: account() }) as Promise<T>;
+}
+
+// Steam owns its shortcut database while it is running. Only change an existing
+// shortcut after Steam confirms that its launch options identify this game.
+async function owned(appid: number, gid: string) {
+  if (!window.appStore || window.appStore.m_bIsInitialized === false) throw new Error("Steam is loading the library. Try again shortly.");
+  const app = window.appStore.GetAppOverviewByAppID(appid);
+  if (!app) return false;
+  if (app.app_type !== 1073741824) throw new Error("Steam ID belongs to another application.");
+  const options = await new Promise<string>((resolve,reject) => {
+    let registration: {unregister(): void} | undefined;
+    const timer = window.setTimeout(() => {
+      registration?.unregister();
+      reject(new Error("Steam shortcut details timed out. Try again."));
+    }, 5000);
+    registration = SteamClient.Apps.RegisterForAppDetails(appid, details => {
+      window.clearTimeout(timer);
+      queueMicrotask(() => registration?.unregister());
+      resolve(details.strShortcutLaunchOptions);
+    });
+  });
+  if (![ `play ${gid}`, `-m homearcade.client play ${gid}` ].includes(options))
+    throw new Error("Steam shortcut ownership could not be confirmed.");
+  return true;
+}
+
+async function register(gid: string) {
+  const s = await rpc<Shortcut>("shortcut",{gid});
+  let appid = s.appid;
+  const exe = `"${s.exe}"`;
+  const cwd = `"${s.directory}"`;
+  if (!appid || !(await owned(appid,gid))) {
+    const assigned = await SteamClient.Apps.AddShortcut(s.name,exe,cwd,s.options);
+    if (!Number.isInteger(assigned) || assigned === 0) throw new Error("Steam could not create the shortcut.");
+    appid = assigned >>> 0;
+    // The setters are ignored until the new overview reaches Steam's app store.
+    for (let attempt = 0; !window.appStore.GetAppOverviewByAppID(appid); attempt++) {
+      if (attempt >= 50) {
+        SteamClient.Apps.RemoveShortcut(appid);
+        throw new Error("Steam did not finish adding the shortcut. Retry Steam setup.");
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 100));
+    }
+  }
+  SteamClient.Apps.SetShortcutLaunchOptions(appid,s.options);
+  SteamClient.Apps.SetShortcutExe(appid,exe);
+  SteamClient.Apps.SetShortcutStartDir(appid,cwd);
+  SteamClient.Apps.SetShortcutName(appid,s.name);
+  const icon = await rpc<string>("attach",{gid,appid});
+  SteamClient.Apps.SetShortcutIcon(appid,icon);
+  await rpc("ready",{gid,appid});
+}
+
+async function remove(item: Removal) {
+  if (item.appid && await owned(item.appid,item.id))
+    SteamClient.Apps.RemoveShortcut(item.appid);
+  await rpc("removed",{gid:item.id});
+}
+
+// Only one panel lifecycle can finish a given job, including a quick close/reopen.
+let finishing: Promise<void> | undefined;
+function finish(job: Job) {
+  if (finishing) return finishing;
+  finishing = (async () => {
+    try {
+      if (job.account !== account()) throw new Error("Switch back to the Steam account that started this operation.");
+      if (job.state === "error") throw new Error(job.message);
+      if (job.action === "uninstall") {
+        const lib = await rpc<Library>("catalog");
+        const item = lib.removals.find(r => r.id === job.gid);
+        if (item) await remove(item);
+      } else {
+        await register(job.gid);
+      }
+    } finally {
+      await acknowledge(job.id);
+    }
+  })().finally(() => { finishing = undefined; });
+  return finishing;
+}
+
+function Panel() {
+  const [lib,setLib] = useState<Library>();
+  const [gid,select] = useState("");
+  const [server,setServer] = useState("");
+  const [key,setKey] = useState("");
+  const [pairing,setPairing] = useState(false);
+  const [confirm,setConfirm] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [job,setJob] = useState<Job|null>(null);
+  const [message,setMessage] = useState("");
+  const locked = useRef(false);
+  const game = lib?.games.find(g=>g.id===gid);
+  async function refresh() {
+    const data = await rpc<Library>("catalog");
+    setLib(data);
+    setServer(previous=>previous || data.server);
+    select(previous=>data.games.some(g=>g.id===previous) ? previous : data.games[0]?.id || "");
+  }
+  async function act(fn: () => Promise<unknown>) {
+    if (locked.current) return;
+    locked.current=true; setBusy(true); setMessage("");
+    try { await fn(); } catch(e) { setMessage(String(e)); }
+    finally { locked.current=false; setBusy(false); }
+  }
+  useEffect(() => {
+    let active=true;
+    let timer: number;
+    async function poll(initial=false) {
+      try {
+        const current=await status();
+        if (!active) return;
+        setJob(current);
+        if (current && current.state !== "working") {
+          try { await finish(current); if(active) setMessage("Game library updated."); }
+          catch(e) { if(active) setMessage(String(e)); }
+          if(active) { setJob(null); await refresh(); }
+        } else if (initial) await refresh();
+      } catch(e) { if(active) setMessage(String(e)); }
+      finally { if(active) timer=window.setTimeout(poll,1500); }
+    }
+    void poll(true);
+    return () => {active=false; window.clearTimeout(timer);};
+  },[]);
+  const disabled=busy || !!job;
+  const btn=(title: string, fn: ()=>Promise<unknown>, unavailable=false) =>
+    <PanelSectionRow><ButtonItem layout="below" disabled={disabled || unavailable} onClick={()=>void act(fn)}>{title}</ButtonItem></PanelSectionRow>;
+  const begin=async (op:string) => {setConfirm(false);setJob(await start(op,gid,account()));};
+  return <>
+    <PanelSection title="Home Arcade">
+      {job && <PanelSectionRow>{job.action} · {job.message}</PanelSectionRow>}
+      {message && <PanelSectionRow>{message}</PanelSectionRow>}
+      {lib?.message && <PanelSectionRow>Offline · {lib.message}</PanelSectionRow>}
+      {(!lib?.paired || pairing) ? <>
+        <PanelSectionRow><TextField label="Server URL" value={server} placeholder="http://192.168.1.20:48960" onChange={e=>setServer(e.target.value)} /></PanelSectionRow>
+        {btn("Find server",async()=>setServer(await rpc<string>("discover")))}
+        <PanelSectionRow><TextField label="Pairing key" value={key} bIsPassword onChange={e=>setKey(e.target.value)} /></PanelSectionRow>
+        {btn("Connect",async()=>{await rpc("pair",{server,key});setKey("");setPairing(false);await refresh();},!server || !key)}
+        {lib?.paired && btn("Cancel",async()=>setPairing(false))}
+      </> : <>
+        {btn("Refresh library",refresh)}
+        {btn("Server settings",async()=>setPairing(true))}
+      </>}
+    </PanelSection>
+    {lib?.paired && !pairing && <PanelSection title="Game library">
+      {lib.games.length ? <PanelSectionRow><DropdownItem label="Game" selectedOption={gid} disabled={disabled}
+        rgOptions={lib.games.map(g=>({data:g.id,label:g.name}))}
+        onChange={option=>{select(option.data);setConfirm(false);}} /></PanelSectionRow> :
+        <PanelSectionRow>No games available. Publish a game on your server.</PanelSectionRow>}
+      {game && <>
+        <PanelSectionRow>{game.name} · {game.version} · {game.update ? "Update available" : game.installed ? "Installed" : "Available"}</PanelSectionRow>
+        {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
+        {game.update && btn("Install update",()=>begin("update"),!lib.online)}
+        {game.installed && (game.pending || !game.appid ?
+          btn("Finish Steam setup",async()=>{await register(gid);await refresh();}) :
+          btn("Open in Steam",async()=>{
+            if (!await owned(game.appid!,gid)) {await register(gid);await refresh();return;}
+            Navigation.Navigate(`/library/app/${game.appid}`); Navigation.CloseSideMenus();
+          }))}
+        {game.installed && !confirm && btn("Uninstall game",async()=>setConfirm(true),!lib.online)}
+        {confirm && <>
+          <PanelSectionRow>Remove {game.name} from this device? Server saves are retained.</PanelSectionRow>
+          {btn("Confirm uninstall",()=>begin("uninstall"),!lib.online)}
+          {btn("Cancel",async()=>setConfirm(false))}
+        </>}
+      </>}
+      {lib.removals.map(item=><div key={item.id}>{btn(`Finish removing ${item.name}`,async()=>{await remove(item);await refresh();})}</div>)}
+    </PanelSection>}
+  </>;
+}
+
+export default definePlugin(() => ({
+  name:"Home Arcade", titleView:<span>Home Arcade</span>, content:<Panel/>,
+  icon:<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 19 10 4h4l8 15h-4l-6-11-6 11zm7 0 3-6 3 6z"/></svg>
+}));

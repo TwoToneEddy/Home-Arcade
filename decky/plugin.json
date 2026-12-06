@@ -1,0 +1,7 @@
+{
+  "name": "Home Arcade",
+  "author": "TwoToneEddy",
+  "flags": [],
+  "api_version": 1,
+  "publish": {"tags": ["games", "library"], "description": "Install and play games from your Home Arcade server in Gaming Mode."}
+}

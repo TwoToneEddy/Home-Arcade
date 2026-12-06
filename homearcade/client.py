@@ -11,7 +11,7 @@ from urllib.parse import quote
 import requests
 from filelock import FileLock, Timeout
 
-from . import steam
+from . import steam, runtimes
 from .common import digest, discover, inside, read_json, write_json
 from .sync import directories, synchronize
 
@@ -117,13 +117,14 @@ class Client:
             )
         return part
 
-    def install(self, gid, full=False, report=print):
+    def install(self, gid, full=False, report=print, *, live_steam=False):
         import uuid
 
         state = self.state(gid)
         with FileLock(state / "operation.lock", timeout=0):
             self.recover(state)
-            steam.ensure_closed()
+            if not live_steam:
+                steam.ensure_closed()
             steam.profile(self.config)
             manifest = self.api("GET", f"/api/{gid}/manifest").json()
             game, files = manifest["game"], manifest["files"]
@@ -182,6 +183,8 @@ class Client:
                 if dest.exists():
                     dest.replace(backup)
                 stage.replace(dest)
+                if game.get("runtime", "windows") != "windows":
+                    runtimes.install(game, dest, state, HOME / "runtime-cache", report)
                 for p in game["prerequisites"]:
                     report("Installing " + p["exe"])
                     code = steam.run_exe(
@@ -189,8 +192,14 @@ class Client:
                     )
                     if code not in (0, 3010):
                         raise RuntimeError(f"Prerequisite exited with code {code}")
-                steam.shortcut(self.config, game, dest)
-                write_json(state / "installed.json", dict(**tx, game=game, files=files))
+                record = dict(**tx, game=game, files=files)
+                if live_steam:
+                    record["steam_pending"] = True
+                    if old.get("steam_id"):
+                        record["steam_id"] = old["steam_id"]
+                else:
+                    steam.shortcut(self.config, game, dest)
+                write_json(state / "installed.json", record)
             finally:
                 self.recover(state)
             shutil.rmtree(cache)
@@ -203,7 +212,7 @@ class Client:
             if local:
                 synchronize(self.api, state, Path(local["path"]), local["game"])
 
-    def uninstall(self, gid):
+    def uninstall(self, gid, *, live_steam=False):
         state = self.state(gid)
         with FileLock(state / "operation.lock", timeout=0):
             self.recover(state)
@@ -212,7 +221,20 @@ class Client:
                 dest = Path(local["path"])
                 # Finish save sync before deleting any local save directories.
                 synchronize(self.api, state, dest, local["game"])
-                steam.shortcut(self.config, local["game"], dest, remove=True)
+                if live_steam:
+                    appid = steam.managed_appid(self.config, gid) or local.get(
+                        "steam_id"
+                    )
+                    write_json(
+                        state / "steam-removal.json",
+                        {
+                            "name": local["game"]["name"],
+                            "appid": appid,
+                            "account": self.config["account"],
+                        },
+                    )
+                else:
+                    steam.shortcut(self.config, local["game"], dest, remove=True)
                 if dest.exists():
                     shutil.rmtree(dest)
                 (state / "installed.json").unlink()
@@ -238,6 +260,8 @@ class Client:
 
             attempt()
             try:
+                if game.get("runtime", "windows") != "windows":
+                    return runtimes.play(game, dest)
                 return steam.run_exe(
                     self.config, state, dest, game["exe"], game["args"]
                 )
@@ -273,9 +297,16 @@ def retry(gid):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", nargs="?", choices=["play", "retry"])
+    parser.add_argument("command", nargs="?", choices=["play", "retry", "decky"])
     parser.add_argument("game", nargs="?")
     args = parser.parse_args()
+    if args.command == "decky":
+        from .decky import dispatch
+        import json
+
+        result = dispatch(json.load(sys.stdin))
+        print("HOMEARCADE_RESULT " + json.dumps(result), flush=True)
+        return
     if args.command and not args.game:
         parser.error("Supply a game ID")
     if args.command == "play":
