@@ -117,14 +117,29 @@ Home Arcade selects save directories for both methods and syncs them through the
 
 ## Install the desktop client
 
-On the client machine, open **Get the app** at `http://<server-ip>:48960/clients`. You can download the installer before signing in. Both x86-64 downloads also ship as GitHub Release assets. Each includes its own Python runtime and graphical toolkit.
+### Windows
 
-- **Windows:** Open **HomeArcade-Setup.exe**. The installer adds **Home Arcade** to Start for the current user and offers to open it. Close the running client before installing an update.
-- **Bazzite:** Switch to Desktop Mode. Download **HomeArcade.AppImage**, right-click it in Dolphin, open **Properties → Permissions**, and allow execution. Double-click the file. On first launch it installs a persistent application copy and menu entry for this user. Launch a newer download to update that copy.
+1. Open **Get the app** at `http://<server-ip>:48960/clients` on the Windows PC and run **HomeArcade-Setup.exe**. The installer includes Python and adds **Home Arcade** to the current user's Start menu.
+2. Open **Home Arcade → Connect server**. Let the app find the server or enter its LAN address. Copy the pairing key from **Settings → Client pairing** on the server, paste it into the desktop app and choose **Connect**. The default game installation folder is `%USERPROFILE%\Games`. Use **Browse…** to change it.
+3. Exit Steam completely using **Steam → Exit**. In Home Arcade, select a game and choose **Install game**. Reopen Steam and launch the game from your library. Home Arcade adds the non-Steam shortcut and its artwork automatically.
 
-Choose **Connect server**. The app looks for the server on the LAN. Enter the pairing key and choose **Connect**. The game installation folder has a default and a folder picker. If discovery times out, enter the server URL shown in your browser, up to and including `:48960`. Under **Steam settings**, **Steam folder** points to the Steam installation containing `userdata`. If several accounts share the device, enter your numeric `userdata` folder name in **Account number**.
+To update the Windows client, close Home Arcade and run the newer **HomeArcade-Setup.exe** from **Get the app** or the GitHub Release.
 
-Select a game cover and choose **Install game**. Exit Steam completely while installing, patching or uninstalling. On Bazzite, install Proton and its corresponding Steam Linux Runtime through native Steam. Reopen Steam after installing and launch from your library or Gaming Mode. For Windows games, Steam's **Target** is the installed executable and **Start in** is its parent directory. Home Arcade uses Steam's launch command to sync saves before and after playing. On Linux, Steam can select Proton for the executable. For an existing installation, close Steam and choose **Repair Steam shortcut and artwork** from the game menu in the desktop client.
+### Bazzite desktop
+
+In Desktop Mode, download **HomeArcade.AppImage** from **Get the app** or the GitHub Release. In Dolphin, open **Properties → Permissions**, allow execution, then double-click the file. The first launch installs a persistent copy and an application menu entry. Launch a newer AppImage to update it.
+
+Pair and install games using the same **Connect server** and **Install game** steps as on Windows. The default installation folder is `~/Games`. For Windows games, install Proton and its corresponding Steam Linux Runtime through native Steam. After installation, you can launch the shortcut from your Steam library in Desktop Mode or Gaming Mode.
+
+### Steam artwork, shortcuts and saves on both desktops
+
+Both desktop clients install the published portrait cover, hero banner, logo and icon into the selected Steam account's library. They also create a landscape tile from the banner. If artwork is missing from a published entry, Home Arcade generates a fallback for that slot. To reapply the installed artwork or fix an older shortcut, exit Steam, select the game in Home Arcade and choose **Manage → Repair Steam shortcut and artwork**. Reopen Steam to see the changes.
+
+Home Arcade normally detects Steam. If several accounts share the machine, open **Steam settings** in the connection dialog, check that **Steam folder** contains `userdata`, and set **Account number** to the numeric folder for your account.
+
+For Windows games on either desktop, the shortcut's **Target** is the installed executable and **Start in** is its parent folder. Launch that shortcut to sync the game's configured save directories before and after play. Windows uses the account's Windows folders. Bazzite uses the game's Proton prefix. See [Saves and recovery](#saves-and-recovery) for supported locations and how to check save history.
+
+Exit Steam completely before installing, patching, repairing or uninstalling games with either desktop client. The Decky plugin applies shortcut and artwork changes while Steam is running.
 
 Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
 
