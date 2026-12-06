@@ -1,8 +1,9 @@
 import argparse
 import hmac
 import io
-import os
 import json
+import os
+import re
 import secrets
 import sqlite3
 import uuid
@@ -11,6 +12,7 @@ from contextlib import closing
 from ipaddress import ip_address
 from pathlib import Path
 
+import requests
 from flask import (
     Flask,
     abort,
@@ -22,10 +24,10 @@ from flask import (
     session,
     url_for,
 )
-from waitress import serve
 from PIL import Image
+from waitress import serve
 
-from . import runtimes
+from . import metadata, runtimes
 from .common import advertise, digest, inside, relative
 
 
@@ -128,6 +130,82 @@ def create_app(roots, state, token):
             abort(404)
         return send_file(downloads / installers[platform], as_attachment=True)
 
+    art_cache = state / "steam-artwork"
+
+    def game_file(g, name):
+        imported = g.get("imported_art", {})
+        if name in imported.values():
+            return art_cache / Path(name).name
+        return inside(folder(g), name)
+
+    @app.get("/editor/files")
+    def browse_files():
+        index = request.args.get("root", type=int)
+        if index is None or not 0 <= index < len(roots):
+            abort(400)
+        root = roots[index]
+        name = request.args.get("path", "")
+        try:
+            directory = inside(root, name) if name else root
+            if directory.resolve() != directory:
+                abort(400)
+            entries = []
+            for path in directory.iterdir():
+                if path.is_symlink():
+                    continue
+                is_dir = path.is_dir()
+                if is_dir or (path.suffix.lower() == ".exe" and path.is_file()):
+                    entries.append({"name": path.name, "directory": is_dir})
+            return jsonify(
+                sorted(
+                    entries, key=lambda e: (not e["directory"], e["name"].casefold())
+                )
+            )
+        except (ValueError, OSError):
+            abort(400)
+
+    @app.get("/editor/search")
+    def search_games():
+        term = request.args.get("q", "").strip()
+        if not 2 <= len(term) <= 240:
+            return jsonify(error="Enter a game title or SteamGridDB game link."), 400
+        grid = re.fullmatch(
+            r"https?://(?:www\.)?steamgriddb\.com/game/(\d{1,12})(?:[/?#].*)?", term
+        )
+        try:
+            if grid:
+                return jsonify(metadata.grid_match(int(grid[1])))
+            if "://" in term:
+                raise ValueError(
+                    "Paste a SteamGridDB link containing /game/ and the game ID."
+                )
+            return jsonify(metadata.search(term))
+        except (requests.RequestException, ValueError, KeyError) as error:
+            message = (
+                str(error)
+                if type(error) is ValueError
+                else "The game lookup is unavailable. Try again."
+            )
+            return jsonify(error=message), 400
+
+    @app.post("/editor/import/<int:appid>")
+    def import_metadata(appid):
+        try:
+            return jsonify(metadata.import_game(appid, art_cache))
+        except (requests.RequestException, ValueError, OSError, KeyError):
+            return jsonify(
+                error="Could not import this Steam release. Try again or enter the title manually."
+            ), 502
+
+    @app.get("/editor/art/<filename>")
+    def preview_art(filename):
+        if (
+            not re.fullmatch(r"[0-9a-f]{64}\.png", filename)
+            or not (art_cache / filename).is_file()
+        ):
+            abort(404)
+        return send_file(art_cache / filename, max_age=86400)
+
     @app.get("/artwork/<gid>")
     def artwork(gid):
         g = game(gid)
@@ -135,7 +213,7 @@ def create_app(roots, state, token):
         if not name:
             abort(404)
         try:
-            with Image.open(inside(folder(g), name)) as im:
+            with Image.open(game_file(g, name)) as im:
                 im.thumbnail((600, 800))
                 data = io.BytesIO()
                 im.convert("RGB").save(data, format="WEBP", quality=82)
@@ -231,6 +309,27 @@ def create_app(roots, state, token):
                 g["game_input"] = runtimes.game_input(runtime, files)
             if any(p not in files for p in required):
                 raise ValueError("A configured executable or artwork file is missing")
+            selection = f.get("selection", "")
+            if selection:
+                if not re.fullmatch(r"[0-9a-f]{64}", selection):
+                    raise ValueError("Select a Steam release again.")
+                imported = json.loads((art_cache / (selection + ".json")).read_text())
+                if any(
+                    name.split("/")[0].casefold() == "homearcade-artwork"
+                    for name in files
+                ):
+                    raise ValueError(
+                        "The game already contains a HomeArcade-Artwork folder."
+                    )
+                g.update(
+                    selection=selection, steam_appid=imported["id"], imported_art={}
+                )
+                for slot, filename in imported["art"].items():
+                    if slot in g["art"]:
+                        continue
+                    name = "HomeArcade-Artwork/" + filename
+                    g["art"][slot] = g["imported_art"][slot] = name
+                    files[name] = [(art_cache / filename).stat().st_size, filename[:-4]]
             with closing(sqlite3.connect(db)) as con, con:
                 con.execute(
                     "REPLACE INTO games VALUES(?,?,?)",
@@ -262,7 +361,7 @@ def create_app(roots, state, token):
     def file(gid, name):
         g = game(gid)
         try:
-            path = inside(folder(g), name)
+            path = game_file(g, name)
         except ValueError:
             abort(404)
         if not path.is_file():

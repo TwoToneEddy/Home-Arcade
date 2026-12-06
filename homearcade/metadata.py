@@ -1,0 +1,157 @@
+"""Steam store metadata and original Steam library artwork for the editor."""
+
+import hashlib
+import html
+import io
+import json
+import re
+from urllib.parse import urlparse
+
+import requests
+from PIL import Image
+
+from .common import atomic
+
+GRID = "https://www.steamgriddb.com"
+CDN = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps"
+SLOTS = ("cover", "banner", "logo", "icon")
+
+
+def search(term):
+    response = requests.get(
+        "https://store.steampowered.com/api/storesearch/",
+        params={"term": term, "l": "en", "cc": "US"},
+        timeout=8,
+    )
+    response.raise_for_status()
+    return [
+        {"id": int(item["id"]), "name": item["name"]}
+        for item in response.json()["items"]
+        if item.get("type") == "app"
+    ][:10]
+
+
+def grid_match(game_id):
+    page = requests.get(f"{GRID}/game/{game_id}", timeout=8)
+    page.raise_for_status()
+    title = re.search(r"<title>(.*?) - SteamGridDB</title>", page.text, re.DOTALL)
+    if not title:
+        raise ValueError("Could not read the SteamGridDB game title.")
+    name = html.unescape(title[1]).strip()
+    for item in search(name):
+        link = requests.head(f"{GRID}/steam/{item['id']}", timeout=5)
+        if (
+            urlparse(link.headers.get("Location", "")).path.rstrip("/")
+            == f"/game/{game_id}"
+        ):
+            return [item]
+    raise ValueError(
+        f"No linked Steam release found for {name}. Try searching by title."
+    )
+
+
+def download_image(url):
+    with requests.get(url, timeout=8, stream=True) as response:
+        response.raise_for_status()
+        data = io.BytesIO()
+        for block in response.iter_content(65536):
+            data.write(block)
+            if data.tell() > 16 * 1024**2:
+                raise ValueError("Artwork exceeds the download limit")
+    data.seek(0)
+    if data.read(8) == b"\x89PNG\r\n\x1a\n":
+        # Steam logos can contain multi-megabyte compressed editor notes.
+        # Preserve the image chunks without asking Pillow to inflate text.
+        clean = io.BytesIO(data.getvalue()[:8])
+        clean.seek(8)
+        while header := data.read(8):
+            if len(header) != 8:
+                raise ValueError("Incomplete PNG chunk")
+            size = int.from_bytes(header[:4], "big")
+            if size > 16 * 1024**2:
+                raise ValueError("Invalid PNG chunk size")
+            chunk = data.read(size + 4)
+            if len(chunk) != size + 4:
+                raise ValueError("Incomplete PNG chunk")
+            if header[4:] not in (b"zTXt", b"iTXt", b"tEXt"):
+                clean.write(header)
+                clean.write(chunk)
+        data = clean
+    data.seek(0)
+    with Image.open(data) as im:
+        if im.width * im.height > 24_000_000:
+            raise ValueError("Artwork exceeds the image size limit")
+        im.thumbnail((2048, 2048))
+        output = io.BytesIO()
+        im.convert("RGBA").save(output, "PNG")
+    return output.getvalue()
+
+
+def import_game(appid, cache):
+    payload = {
+        "ids": [{"appid": appid}],
+        "context": {"language": "english", "country_code": "US"},
+        "data_request": {"include_assets": True, "include_basic_info": True},
+    }
+    response = requests.get(
+        "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/",
+        params={"input_json": json.dumps(payload)},
+        timeout=8,
+    )
+    response.raise_for_status()
+    items = response.json().get("response", {}).get("store_items", [])
+    if not items or items[0].get("appid") != appid or not items[0].get("name"):
+        raise ValueError("Steam could not find that game.")
+    item = items[0]
+    assets = item.get("assets", {})
+    base = f"{CDN}/{appid}/"
+    urls = {
+        "cover": base
+        + (
+            assets.get("library_capsule")
+            or assets.get("header")
+            or "library_600x900.jpg"
+        ),
+        "banner": base
+        + (assets.get("library_hero") or assets.get("header") or "library_hero.jpg"),
+        "logo": base + "logo.png",
+    }
+    if icon := assets.get("community_icon"):
+        urls["icon"] = (
+            f"https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{appid}/{icon}.jpg"
+        )
+    # Steam's store response omits the logo. App info supplies its versioned filename.
+    try:
+        info = requests.get(f"https://api.steamcmd.net/v1/info/{appid}", timeout=5)
+        info.raise_for_status()
+        logo = info.json()["data"][str(appid)]["common"]["library_assets_full"][
+            "library_logo"
+        ]["image"]["english"]
+        urls["logo"] = base + logo
+    except (requests.RequestException, KeyError, ValueError, TypeError):
+        pass
+    art = {}
+    for slot, url in urls.items():
+        try:
+            data = download_image(url)
+        except (
+            requests.RequestException,
+            OSError,
+            ValueError,
+            Image.DecompressionBombError,
+        ):
+            continue
+        filename = hashlib.sha256(data).hexdigest() + ".png"
+        atomic(cache / filename, data)
+        art[slot] = filename
+    result = {
+        "id": appid,
+        "name": item["name"],
+        "description": item.get("basic_info", {}).get("short_description", ""),
+        "art": art,
+    }
+    # Immutable selection keeps preview, publication and already-installed revisions consistent.
+    encoded = json.dumps(result, sort_keys=True).encode()
+    selection = hashlib.sha256(encoded).hexdigest()
+    atomic(cache / (selection + ".json"), encoded)
+    return dict(result, selection=selection)

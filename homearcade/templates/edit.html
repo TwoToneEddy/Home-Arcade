@@ -4,16 +4,26 @@
 {% block body %}
 <a class="crumb" href="/">← Game library</a><div class="pagehead"><h1>{{g.name or 'Add game'}}</h1></div>
 <form method="post">{{csrf()}}<div class="editor"><div class="stack">
-<section class="panel"><h2>Library entry</h2><div class="fields">{{field('name','Title',true)}}{{field('version','Version',true,'1.0')}}</div><label>Description<textarea name="description">{{g.description}}</textarea></label></section>
 <section class="panel"><h2>Game files</h2><label>Server library<select name="root">{% for r in roots %}<option value="{{loop.index0}}" {% if g.root==loop.index0 %}selected{% endif %}>{{r}}</option>{% endfor %}</select></label>
-{{field('folder','Game folder inside the library',true,'Orbit')}}<label>Launch method<select name="runtime" id="runtime">{% for value,title in [('windows','Windows executable'),('longshot','Longshot'),('lantern','Lantern Engine')] %}<option value="{{value}}" {% if g.get('runtime','windows')==value %}selected{% endif %}>{{title}}</option>{% endfor %}</select></label>
-<div id="game-exe">{{field('exe','Launch executable inside the game folder',false,'bin/Orbit.exe')}}</div>
+<label>Launch method<select name="runtime" id="runtime">{% for value,title in [('windows','Windows executable'),('longshot','Longshot'),('lantern','Lantern Engine')] %}<option value="{{value}}" {% if g.get('runtime','windows')==value %}selected{% endif %}>{{title}}</option>{% endfor %}</select></label>
+<button type="button" class="secondary browse-trigger" id="browse">Browse server files</button>
+{{field('folder','Game folder',true,'Orbit')}}<div id="game-exe">{{field('exe','Launch executable inside the game folder',false,'bin/Orbit.exe')}}</div>
 <p id="runtime-hint" class="intro" hidden></p>
-<label>Launch arguments <small>One JSON string per argument.</small><input class="code" name="args" value='{{g.get("args",[])|tojson}}'></label></section>
-<section class="panel"><h2>Installation and saves</h2><label>Prerequisite installers <small>List installers in run order using paths inside the game folder.</small><textarea class="code" name="prerequisites" placeholder='[{"exe":"redist/setup.exe","args":["/quiet"]}]'>{{g.get('prerequisites',[])|tojson}}</textarea></label>
-<label>Save directories <small>Leave blank for automatic detection. For a custom path, start each line with GAME, DOCUMENTS, SAVEDGAMES, LOCALAPPDATA or APPDATA and a slash.</small><textarea class="code" name="saves" placeholder="DOCUMENTS/My Games/Orbit">{{g.get('saves',[])|join('\n')}}</textarea></label></section></div>
-<aside class="panel"><h2>Artwork</h2><p>Use image paths inside the game folder. Empty slots use title artwork.</p>{% for k in ['cover','banner','logo','icon'] %}<label>{{k|title}}<input name="{{k}}" value="{{g.get('art',{}).get(k,'')}}"></label>{% endfor %}</aside></div>
+</section>
+<section class="panel"><h2>Library entry</h2>
+<label for="lookup">Find a game</label><div class="search-row"><input type="search" id="lookup" placeholder="Game title or SteamGridDB game URL"><button type="button" id="search">Search</button></div>
+<a id="grid-search" href="https://www.steamgriddb.com/" target="_blank" rel="noopener">Find on SteamGridDB ↗</a>
+<div id="matches" class="choice-list" aria-live="polite"></div>
+<div class="fields">{{field('name','Title',true)}}<label>Version<input required name="version" value="{{g.get('version','1.0')}}"></label></div><label>Description<textarea name="description">{{g.description}}</textarea></label></section>
+<details class="panel"><summary>Launch options, prerequisites and saves</summary><label>Launch arguments <small>One JSON string per argument.</small><input class="code" name="args" value='{{g.get("args",[])|tojson}}'></label><label>Prerequisite installers <small>List installers in run order using paths inside the game folder.</small><textarea class="code" name="prerequisites" placeholder='[{"exe":"redist/setup.exe","args":["/quiet"]}]'>{{g.get('prerequisites',[])|tojson}}</textarea></label>
+<label>Save directories <small>Leave blank for automatic detection. For a custom path, start each line with GAME, DOCUMENTS, SAVEDGAMES, LOCALAPPDATA or APPDATA and a slash.</small><textarea class="code" name="saves" placeholder="DOCUMENTS/My Games/Orbit">{{g.get('saves',[])|join('\n')}}</textarea></label></details></div>
+<aside class="panel"><h2>Artwork</h2><input type="hidden" name="selection" value="{{g.get('selection','')}}">
+<div id="art-preview" aria-live="polite">{% if g.selection %}<p>Original Steam artwork · App {{g.steam_appid}}</p>{% for slot,path in g.imported_art.items() %}<img src="/editor/art/{{path.split('/')[-1]}}" alt="{{slot}}" title="{{slot}}">{% endfor %}{% else %}<p>Select a search result to import the original Steam artwork.</p>{% endif %}</div>
+<button id="clear-art" type="button" class="secondary" {% if not g.selection %}hidden{% endif %}>Clear imported artwork</button>
+<details><summary>Custom image paths</summary><p>Images inside the game folder override individual slots.</p>{% for k in ['cover','banner','logo','icon'] %}<label>{{k|title}}<input name="{{k}}" value="{{g.get('art',{}).get(k,'') if k not in g.get('imported_art',{}) else ''}}"></label>{% endfor %}</details></aside></div>
 <div class="actions"><a class="button secondary" href="/">Cancel</a><button>Publish version</button></div></form>
+<dialog id="file-dialog"><div class="dialog-head"><h2>Server files</h2><button type="button" id="close-files" class="secondary">Close</button></div>
+<p id="browser-path"></p><p class="browser-hint">For an executable in a subfolder, choose the game folder first, then open the subfolder.</p><div class="browser-tools"><button type="button" id="parent" class="secondary">Up one folder</button><button type="button" id="choose-folder" class="secondary">Use this game folder</button></div><p id="file-status" aria-live="polite"></p><div id="file-list" class="choice-list"></div></dialog>
 {% if g.id %}<section class="panel history"><h2>Save history</h2>{% for s in history %}<div class="save"><div><a href="/history/{{g.id}}/{{s.id}}">Save #{{s.id}} (.zip)</a><div class="meta">{{s.created}} UTC · {{s.label}}</div></div>
 {% if s.id==head %}<strong>Current</strong>{% else %}<form method="post" action="/restore/{{g.id}}/{{s.id}}">{{csrf()}}<button class="secondary">Restore #{{s.id}}</button></form>{% endif %}</div>{% else %}<p>No saves uploaded yet.</p>{% endfor %}</section>
 <form class="actions" method="post" action="/remove/{{g.id}}" onsubmit="return confirm('Remove this library entry? Source files and stored saves are retained.')">{{csrf()}}<button class="danger">Remove library entry</button></form>{% endif %}<script defer src="/static/editor.js"></script>{% endblock %}

@@ -27,7 +27,16 @@ docker compose exec server cat /var/lib/homearcade/pairing-key
 
 Open `http://192.168.1.20:48960` with your actual server address and sign in with the pairing key printed above. Use that same key when connecting a client. The service uses Linux host networking for UDP discovery. Allow TCP 48960 and UDP 48961 from your LAN. The library mounts read-only at `/library`. The named `server-data` volume holds the pairing key, catalog and save history across container replacements. Run one instance of the server per host using these ports.
 
-For upgrades, replace the release Compose file with the new version and run `docker compose up -d --wait` in the same directory. Before an upgrade, you can back up the state with `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store that backup privately.
+For upgrades from a tagged release, run the following in your existing Compose directory. Set the tag to a published release. Keep the existing `.env` and named volume.
+
+```sh
+tag=v0.1.2
+curl -fL "https://github.com/TwoToneEddy/Home-Arcade/releases/download/$tag/compose.yaml" -o compose.next.yaml &&
+  docker compose -f compose.next.yaml config -q &&
+  mv compose.next.yaml compose.yaml &&
+  docker compose up -d --pull always --wait
+```
+Before an upgrade, you can back up the state with `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store that backup privately.
 
 ## Native Ubuntu service
 
@@ -73,7 +82,11 @@ For a foreground server or multiple library roots, use the following command wit
 
 ## Publish a game
 
-Choose **Add game**, select a library, and enter the game folder relative to it. The launch executable, prerequisite installers and image files are relative to the game folder. Use forward slashes. For example, a game at `/srv/Windows Games/Orbit/bin/Orbit.exe` has folder `Orbit` and executable `bin/Orbit.exe`.
+Choose **Add game → Browse server files**, open the game's folder and select its launch executable. Home Arcade fills in both paths. If the executable lives in a subfolder such as `bin/`, select **Use this game folder** at the installation root first, then navigate to the executable. Longshot and Lantern Engine entries only need the folder. You can also enter paths manually.
+
+Under **Find a game**, search the suggested title or paste a SteamGridDB game page URL and select the matching Steam release. **Find on SteamGridDB ↗** opens the website's search. The editor fills in the Steam title and description and previews the available original cover, hero, logo and icon. This uses public Steam metadata and SteamGridDB's Steam links without an API key. Games without a matching Steam release can use a manually entered title and custom images.
+
+Imported artwork is stored in the server data volume and included in the client download. Individual **Custom image paths** override the corresponding imported images. Missing slots use generated title artwork. You can also open an existing entry, select its Steam release and publish to offer clients an update.
 
 Enter the actual game executable so the launcher can wait until gameplay ends. Use **Add argument** for each launch option. For prerequisites choose **Add installer**, enter a relative path such as `redist/vc_redist.x64.exe`, then add arguments such as `/install`, `/quiet` and `/norestart`. Prerequisites run in the order shown. Use executable installers with unattended arguments appropriate to each installer.
 
@@ -116,11 +129,11 @@ The plugin uses the current Steam account and the same default game folder as th
 
 ## Tagged releases
 
-To publish the first release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.1` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.2` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

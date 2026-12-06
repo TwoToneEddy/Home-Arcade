@@ -1,4 +1,6 @@
+import hashlib
 import io
+import json
 import tempfile
 import threading
 import unittest
@@ -147,6 +149,45 @@ class LibraryWorkflow(unittest.TestCase):
         self.install()
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
+
+    def test_editor_browses_library_and_publishes_cached_art(self):
+        browse = "/editor/files"
+        self.assertEqual(
+            self.admin.get(browse + "?root=0").json,
+            [{"name": "Example", "directory": True}],
+        )
+        self.assertEqual(
+            self.admin.get(browse + "?root=0&path=Example").json,
+            [{"name": "Game.exe", "directory": False}],
+        )
+        for query in ("root=-1", "root=0&path=../server"):
+            self.assertEqual(self.admin.get(browse + "?" + query).status_code, 400)
+        self.assertEqual(self.admin.post("/editor/import/620").status_code, 403)
+        cache = self.root / "server/steam-artwork"
+        cache.mkdir()
+        image = b"cached fixture"
+        filename = hashlib.sha256(image).hexdigest() + ".png"
+        (cache / filename).write_bytes(image)
+        selection = "a" * 64
+        (cache / (selection + ".json")).write_text(
+            json.dumps({"id": 620, "art": {"cover": filename}})
+        )
+        self.form.update(selection=selection)
+        edit = "/edit/" + self.gid
+        self.assertEqual(self.admin.post(edit, data=self.form).status_code, 302)
+        manifest = self.c.api("GET", f"/api/{self.gid}/manifest").json()
+        path = manifest["game"]["art"]["cover"]
+        self.assertEqual(manifest["files"][path], [len(image), filename[:-4]])
+        self.assertEqual(
+            self.c.api("GET", f"/api/{self.gid}/files/{path}").content, image
+        )
+        self.assertFalse((self.source / path).exists())
+        self.assertEqual(self.admin.get(edit).status_code, 200)
+        self.form.update(selection="")
+        self.assertEqual(self.admin.post(edit, data=self.form).status_code, 302)
+        self.assertNotIn(
+            path, self.c.api("GET", f"/api/{self.gid}/manifest").json()["files"]
+        )
 
     def test_boundaries(self):
         self.assertEqual(self.admin.get("/api/games").status_code, 401)

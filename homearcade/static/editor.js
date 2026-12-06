@@ -88,3 +88,133 @@ function showLaunchMethod() {
 }
 runtime.addEventListener('change', showLaunchMethod);
 showLaunchMethod();
+
+const form = runtime.form;
+const fields = form.elements;
+const lookup = document.querySelector('#lookup');
+const dialog = document.querySelector('#file-dialog');
+const list = document.querySelector('#file-list');
+const fileStatus = document.querySelector('#file-status');
+const parent = document.querySelector('#parent');
+const chooseFolder = document.querySelector('#choose-folder');
+let currentPath = '';
+let pinnedFolder = '';
+let browseRequest = 0;
+
+async function browse(path) {
+  const requestId = ++browseRequest;
+  currentPath = path;
+  document.querySelector('#browser-path').textContent = [fields.root.selectedOptions[0].text, path].filter(Boolean).join(' / ');
+  list.replaceChildren();
+  parent.disabled = !path;
+  chooseFolder.disabled = true;
+  fileStatus.textContent = 'Loading…';
+  try {
+    const response = await fetch('/editor/files?' + new URLSearchParams({root: fields.root.value, path}));
+    if (!response.ok) throw new Error();
+    const entries = await response.json();
+    if (requestId !== browseRequest) return;
+    chooseFolder.disabled = !path;
+    fileStatus.textContent = '';
+    for (const entry of entries) {
+      const full = [path, entry.name].filter(Boolean).join('/');
+      if (entry.directory) {
+        list.append(addButton('▸ ' + entry.name, () => browse(full)));
+      } else if (runtime.value === 'windows' && path) {
+        list.append(addButton(entry.name, () => {
+          const base = pinnedFolder && (path === pinnedFolder || path.startsWith(pinnedFolder + '/')) ? pinnedFolder : path;
+          fields.folder.value = base;
+          fields.exe.value = full.slice(base.length + 1);
+          suggestTitle(base);
+          dialog.close();
+        }));
+      }
+    }
+    if (!list.children.length) fileStatus.textContent = 'No matching files or folders here.';
+  } catch {
+    if (requestId === browseRequest) fileStatus.textContent = 'Cannot read this folder. Check its permissions or go up one folder.';
+  }
+}
+function suggestTitle(path) {
+  const title = path.split('/').pop();
+  if (!fields.name.value) fields.name.value = title;
+  if (!lookup.value) lookup.value = title;
+  updateGridLink();
+}
+document.querySelector('#browse').onclick = () => {
+  pinnedFolder = fields.folder.value;
+  dialog.showModal();
+  browse(pinnedFolder);
+};
+document.querySelector('#close-files').onclick = () => dialog.close();
+parent.onclick = () => browse(currentPath.split('/').slice(0, -1).join('/'));
+chooseFolder.onclick = () => {
+  if (fields.folder.value !== currentPath) fields.exe.value = '';
+  fields.folder.value = pinnedFolder = currentPath;
+  suggestTitle(currentPath);
+  if (runtime.value === 'windows') fileStatus.textContent = 'Game folder selected. Choose the executable here or in a subfolder.';
+  else dialog.close();
+};
+fields.root.onchange = () => { fields.folder.value = ''; fields.exe.value = ''; };
+const matches = document.querySelector('#matches');
+const preview = document.querySelector('#art-preview');
+const clearArt = document.querySelector('#clear-art');
+let lookupRequest = 0;
+function updateGridLink() {
+  const term = lookup.value.trim();
+  document.querySelector('#grid-search').href = term && !term.includes('://')
+    ? 'https://www.steamgriddb.com/search/grids?term=' + encodeURIComponent(term)
+    : 'https://www.steamgriddb.com/';
+}
+lookup.addEventListener('input', () => { ++lookupRequest; matches.replaceChildren(); updateGridLink(); });
+clearArt.onclick = () => {
+  ++lookupRequest;
+  fields.selection.value = '';
+  preview.textContent = 'Select a search result to import the original Steam artwork.';
+  matches.replaceChildren();
+  clearArt.hidden = true;
+};
+async function selectGame(item) {
+  const id = ++lookupRequest;
+  matches.textContent = 'Fetching original Steam artwork…';
+  try {
+    const response = await fetch('/editor/import/' + item.id, {method: 'POST', body: new URLSearchParams({csrf: fields.csrf.value})});
+    const game = await response.json();
+    if (!response.ok) throw new Error(game.error);
+    if (id !== lookupRequest) return;
+    fields.name.value = game.name;
+    fields.description.value = game.description;
+    fields.selection.value = game.selection;
+    const slots = Object.entries(game.art);
+    preview.replaceChildren(element('p', slots.length ? 'Original Steam artwork · App ' + game.id : 'No original artwork available. Title artwork will be used.'));
+    for (const [slot, file] of slots) {
+      const image = element('img');
+      image.src = '/editor/art/' + file;
+      image.alt = image.title = slot;
+      preview.append(image);
+    }
+    clearArt.hidden = false;
+    matches.textContent = 'Selected ' + game.name;
+  } catch (error) {
+    if (id === lookupRequest) matches.textContent = error.message || 'Lookup failed. Try again.';
+  }
+}
+async function searchGames() {
+  const id = ++lookupRequest;
+  matches.textContent = 'Searching…';
+  try {
+    const response = await fetch('/editor/search?' + new URLSearchParams({q: lookup.value}));
+    const items = await response.json();
+    if (!response.ok) throw new Error(items.error);
+    if (id !== lookupRequest) return;
+    matches.replaceChildren();
+    for (const item of items) matches.append(addButton(item.name + ' · ' + item.id, () => selectGame(item)));
+    if (!items.length) matches.textContent = 'No Steam releases found. Try another title or enter the details below.';
+  } catch (error) {
+    if (id === lookupRequest) matches.textContent = error.message || 'Search failed. Try again.';
+  }
+}
+document.querySelector('#search').onclick = searchGames;
+lookup.addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); searchGames(); }
+});
