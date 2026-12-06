@@ -2,6 +2,8 @@
 
 Home Arcade serves installed Windows games from an Ubuntu machine to Windows and Bazzite clients on the same LAN. The server reads the original game folders. Each client has its own installation, Steam shortcuts and save-sync journal.
 
+Setting up the server? Start with [Docker Compose](#start-the-server-with-docker-compose), then [publish a game](#publish-a-game). If someone has already set up the server, go straight to [installing the desktop client](#install-the-desktop-client).
+
 ## Start the server with Docker Compose
 
 On an Ubuntu server with Docker Engine and the Compose plugin, choose either a tagged release or a source checkout.
@@ -23,7 +25,7 @@ docker compose up -d --wait
 docker compose exec server cat /var/lib/homearcade/pairing-key
 ```
 
-Open `http://192.168.1.20:48960` with your actual server address. The service uses Linux host networking for UDP discovery. Allow TCP 48960 and UDP 48961 from your LAN. The library mounts read-only at `/library`. The named `server-data` volume holds the pairing key, catalog and save history across container replacements. Run one instance of the server per host using these ports.
+Open `http://192.168.1.20:48960` with your actual server address and sign in with the pairing key printed above. Use that same key when connecting a client. The service uses Linux host networking for UDP discovery. Allow TCP 48960 and UDP 48961 from your LAN. The library mounts read-only at `/library`. The named `server-data` volume holds the pairing key, catalog and save history across container replacements. Run one instance of the server per host using these ports.
 
 For upgrades, replace the release Compose file with the new version and run `docker compose up -d --wait` in the same directory. Before an upgrade, you can back up the state with `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store that backup privately.
 
@@ -42,6 +44,12 @@ Create `/etc/homearcade.env` with your server's LAN address and an existing libr
 ```ini
 LAN_ADDRESS=192.168.1.20
 LIBRARY="/srv/Windows Games"
+```
+
+To serve the desktop installers from the native service, copy `HomeArcade-Setup.exe` and `HomeArcade.AppImage` from the GitHub Release into `/opt/homearcade/dist/clients/`. Give the service read access and add this line to `/etc/homearcade.env`:
+
+```ini
+HOMEARCADE_CLIENT_DIR=/opt/homearcade/dist/clients
 ```
 
 Install the service and read its generated pairing key.
@@ -73,20 +81,27 @@ Choose **Publish version** after changing source files, settings or artwork. Pub
 
 ## Install the desktop client
 
-Open **Get the app** on the server’s web page from the client machine. Both x86-64 downloads also ship as GitHub Release assets. Each includes its own Python runtime and graphical toolkit.
+On the client machine, open **Get the app** at `http://<server-ip>:48960/clients`. You can download the installer before signing in. Both x86-64 downloads also ship as GitHub Release assets. Each includes its own Python runtime and graphical toolkit.
 
 - **Windows:** Open **HomeArcade-Setup.exe**. The installer adds **Home Arcade** to Start for the current user and offers to open it. Close the running client before installing an update.
 - **Bazzite:** Switch to Desktop Mode. Download **HomeArcade.AppImage**, right-click it in Dolphin, open **Properties → Permissions**, and allow execution. Double-click the file. On first launch it installs a persistent application copy and menu entry for this user. Launch a newer download to update that copy.
 
-Choose **Connect server**. The app looks for the server on the LAN. Enter the pairing key and choose **Connect**. The game installation folder has a default and a folder picker. Open **Steam settings** if your device uses another Steam library or has several Steam accounts.
+Choose **Connect server**. The app looks for the server on the LAN. Enter the pairing key and choose **Connect**. The game installation folder has a default and a folder picker. If discovery times out, enter the server URL shown in your browser, up to and including `:48960`. Under **Steam settings**, **Steam folder** points to the Steam installation containing `userdata`. If several accounts share the device, enter your numeric `userdata` folder name in **Account number**.
 
 Select a game cover and choose **Install game**. Exit Steam completely while installing, patching or uninstalling. On Bazzite, install Proton and its corresponding Steam Linux Runtime through native Steam. Reopen Steam after installing and launch from your library or Gaming Mode. The shortcut handles save sync and selects Proton automatically.
 
-Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** transfers every game file. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
+Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
 
 ## Tagged releases
 
-After pushing this source to GitHub, set `project.version` in `pyproject.toml` and push the matching tag (for example, `v0.1.0`). The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both clients, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
+To publish the first release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.0` in `pyproject.toml`, run:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both clients, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
 
 ## Saves and recovery
 
