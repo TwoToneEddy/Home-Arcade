@@ -29,7 +29,6 @@ from PIL import Image
 from waitress import serve
 
 from . import metadata, runtimes, updates
-from .account import Account
 from .common import advertise, digest, inside, relative
 
 
@@ -44,8 +43,6 @@ def create_app(roots, state, token):
     saves = state / "saves"
     saves.mkdir(parents=True, exist_ok=True)
     app = Flask(__name__)
-    account = Account(state)
-    app.secret_key = account.signing
     app.config.update(
         MAX_CONTENT_LENGTH=512 * 1024**2, SESSION_COOKIE_SAMESITE="Strict"
     )
@@ -57,7 +54,16 @@ def create_app(roots, state, token):
         CREATE TABLE IF NOT EXISTS saves(id INTEGER PRIMARY KEY, game TEXT, blob TEXT,
           parent INTEGER, label TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
         CREATE TABLE IF NOT EXISTS heads(game TEXT PRIMARY KEY, id INTEGER);
+        CREATE TABLE IF NOT EXISTS web_settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+        con.execute(
+            "INSERT OR IGNORE INTO web_settings VALUES ('signing', ?)",
+            (secrets.token_hex(32),),
+        )
+        app.secret_key = con.execute(
+            "SELECT value FROM web_settings WHERE name='signing'"
+        ).fetchone()[0]
+        con.commit()
 
     def rows(sql, *args):
         with closing(sqlite3.connect(db)) as con:
@@ -83,46 +89,28 @@ def create_app(roots, state, token):
                 ("Bearer " + token).encode(),
             ):
                 abort(401)
-        elif request.endpoint not in {"login", "static", "clients", "download_client"}:
-            if not session.get("admin"):
-                return redirect(url_for("login"))
-            if request.method == "POST" and request.form.get("csrf") != session["csrf"]:
+        elif request.method == "POST":
+            csrf = session.get("csrf")
+            if not csrf or request.form.get("csrf") != csrf:
                 abort(403)
+        elif (
+            request.endpoint in {"index", "edit", "settings"} and "csrf" not in session
+        ):
+            session["csrf"] = secrets.token_hex(24)
 
     @app.after_request
     def private_pages(response):
-        if request.endpoint in {"login", "settings"}:
+        if request.endpoint == "settings":
             response.headers["Cache-Control"] = "no-store"
         return response
 
-    @app.route("/login", methods=["GET", "POST"])
-    def login():
-        setup = account.details()[0] is None
-        csrf = session.setdefault("csrf", secrets.token_hex(24))
-        if request.method == "POST":
-            if request.form.get("csrf") != csrf:
-                abort(403)
-            username = request.form.get("username", "").strip()
-            password = request.form.get("password", "")
-            try:
-                if setup:
-                    account.register(username, password, request.form.get("code", ""))
-                elif not account.verify(username, password):
-                    raise ValueError("The username or password did not match.")
-            except ValueError as error:
-                return render_template("login.html", setup=setup, error=str(error)), 403
-            session.clear()
-            session.update(admin=True, csrf=secrets.token_hex(24))
-            session.permanent = request.form.get("remember") == "on"
-            return redirect("/")
-        if session.get("admin"):
-            return redirect("/")
-        return render_template("login.html", setup=setup)
+    @app.get("/login")
+    def legacy_login():
+        return redirect("/")
 
-    @app.post("/logout")
-    def logout():
-        session.clear()
-        return redirect("/login")
+    @app.get("/health")
+    def health():
+        return "", 204
 
     @app.route("/settings", methods=["GET", "POST"])
     def settings():
@@ -151,7 +139,6 @@ def create_app(roots, state, token):
             active=time.time() - job.get("heartbeat", 0) < 120,
             job=job,
             error=error,
-            username=account.details()[0],
             pairing=token,
         )
 

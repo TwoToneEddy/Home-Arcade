@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from homearcade import updates
-from homearcade.account import Account
 from homearcade.server import create_app
 
 
@@ -23,45 +22,22 @@ class AdminTests(unittest.TestCase):
             data["csrf"] = session["csrf"]
         return self.client.post(path, data=data)
 
-    def register(self):
-        self.client.get("/login")
-        values = dict(username="lee", password="long enough password", remember="on")
-        self.assertEqual(
-            self.submit("/login", code="client-key", **values).status_code, 403
-        )
-        code = Account(self.state).details()[1]
-        self.assertEqual(self.submit("/login", code=code, **values).status_code, 302)
-        self.assertIsNone(Account(self.state).details()[1])
-
-    def test_setup_password_and_remember(self):
-        self.register()
-        with self.client.session_transaction() as session:
-            self.assertTrue(session.permanent)
-        self.assertEqual(self.client.post("/logout").status_code, 403)
-        self.submit("/logout")
-        self.assertEqual(self.client.get("/").status_code, 302)
-        self.assertNotIn(b"Setup code", self.client.get("/login").data)
-        self.assertEqual(
-            self.submit("/login", username="lee", password="client-key").status_code,
-            403,
-        )
-        self.assertEqual(
-            self.submit(
-                "/login", username="lee", password="long enough password"
-            ).status_code,
-            302,
-        )
+    def test_private_network_access(self):
         self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertEqual(self.client.get("/edit/").status_code, 200)
+        self.assertEqual(self.client.get("/login").location, "/")
+        self.assertEqual(self.client.get("/health").status_code, 204)
         self.assertEqual(
             self.client.get(
-                "/api/games", headers={"Authorization": "Bearer client-key"}
+                "/", environ_overrides={"REMOTE_ADDR": "8.8.8.8"}
             ).status_code,
-            200,
+            403,
         )
+        self.assertEqual(self.app.test_client().post("/edit/").status_code, 403)
 
     def test_update_requires_live_helper_and_confirmed_release(self):
-        self.register()
         with patch.object(updates, "release", return_value={"tag": "v999.0.0"}):
+            self.assertEqual(self.client.get("/settings").status_code, 200)
             self.assertIn(
                 b"host updater is offline",
                 self.submit("/settings", action="install", tag="v999.0.0").data,

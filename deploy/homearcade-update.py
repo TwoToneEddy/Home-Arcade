@@ -229,10 +229,6 @@ WantedBy=timers.target
                 f"To keep the updater running after SSH logout, run: sudo loginctl enable-linger {user}"
             )
     print("Host updater enabled. Open Settings in Home Arcade.")
-    code = compose(
-        "exec", "-T", "server", "python", "-m", "homearcade.account", "setup-code"
-    )
-    print("Administrator setup:", code)
 
 
 def main():

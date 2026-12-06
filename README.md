@@ -22,12 +22,11 @@ From that directory, run:
 
 ```sh
 docker compose up -d --wait
-docker compose exec server python -m homearcade.account setup-code
 ```
 
-Open `http://192.168.1.20:48960` using the server's LAN address. Use the one-time setup code to create your admin username and password. **Keep me signed in** remembers this browser for 31 days of inactivity. **Settings → Client pairing** shows the key for Windows, Bazzite and Decky clients. Existing client pairings survive upgrades. Use the web UI over your trusted LAN.
+Open `http://192.168.1.20:48960` using the server's LAN address. The library opens directly. Anyone on the trusted LAN who can reach the server can manage games, saves and server updates. **Settings → Client pairing** shows the key for Windows, Bazzite and Decky clients. Existing client pairings survive upgrades. Use the web UI over your trusted LAN.
 
-The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts read-only at `/library`. The named `server-data` volume holds your account, client pairing key, catalog, artwork and saves.
+The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts read-only at `/library`. The named `server-data` volume holds your client pairing key, catalog, artwork and saves.
 
 ### Server updates
 
@@ -38,13 +37,11 @@ curl -fLO https://github.com/TwoToneEddy/Home-Arcade/releases/latest/download/ho
   python3 homearcade-update.py enable
 ```
 
-This upgrades an older release, installs a user-level timer, and enables updates from **Settings → Server updates**. The helper enables systemd user lingering so the timer works after SSH logout. If your server asks for elevated permission, use the command printed by the installer. On your first visit after upgrading from pairing-key login, use the setup code printed by the helper. You can retrieve it with the setup command above.
+This upgrades an older release, installs a user-level timer, and enables updates from **Settings → Server updates**. The helper enables systemd user lingering so the timer works after SSH logout. If your server asks for elevated permission, use the command printed by the installer.
 
 Settings checks GitHub's latest stable release when opened and caches the result for an hour. **Check for updates** refreshes it immediately. Choose **Install** when ready. The host checks the published Compose checksum, pulls the release image, and waits for a healthy replacement before saving the new configuration. If startup fails it brings the previous configuration back. The existing `.env` and data volume stay in place. Server updates require a standard release Compose file and access to GitHub and GHCR. For source and native service installations, update through the original installation method.
 
 For updater logs, use `journalctl --user -u homearcade-update.service`. To disable UI installation, run `systemctl --user disable --now homearcade-update.timer`. To back up data before a release, run `docker compose stop server`, `docker compose cp server:/var/lib/homearcade/. ./homearcade-backup`, then `docker compose start server`. Store the backup privately.
-
-If you forget the admin password, run `docker compose exec server python -m homearcade.account reset`, then `docker compose restart server`. Use the printed setup code to create a replacement account. This signs out existing web sessions. Clients keep their pairing key.
 
 ## Native Ubuntu service
 
@@ -69,17 +66,16 @@ To serve the desktop installers from the native service, copy the desired downlo
 HOMEARCADE_CLIENT_DIR=/opt/homearcade/dist/clients
 ```
 
-Install the service, then read its one-time setup code as the service user.
+Install and start the service.
 
 ```sh
 sudo install -m 0644 deploy/homearcade.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now homearcade
 sudo systemctl status homearcade
-sudo systemd-run --quiet --pipe --wait -p DynamicUser=yes -p User=homearcade -p StateDirectory=homearcade /opt/homearcade/.venv/bin/python -m homearcade.account setup-code --data /var/lib/homearcade
 ```
 
-Open `http://192.168.1.20:48960` and create your admin account using that code. Use your server's actual address. Allow TCP 48960 and UDP 48961 from your LAN subnet in the server firewall. Discovery uses IPv4 broadcast on the local subnet. Clients can also use the server URL directly. Pairing and transfers use plain HTTP on the trusted LAN.
+Open `http://192.168.1.20:48960` to open the library. Use your server's actual address. Allow TCP 48960 and UDP 48961 from your LAN subnet in the server firewall. Discovery uses IPv4 broadcast on the local subnet. Clients can also use the server URL directly. Pairing and transfers use plain HTTP on the trusted LAN.
 
 For a foreground server or multiple library roots, use the following command with your own directories. The service accepts the same repeated `--library` argument in its `ExecStart` line.
 
@@ -137,11 +133,11 @@ The plugin uses the current Steam account and the same default game folder as th
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.3` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.4` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.3
-git push origin v0.1.3
+git tag v0.1.4
+git push origin v0.1.4
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

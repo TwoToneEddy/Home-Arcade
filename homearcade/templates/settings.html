@@ -8,4 +8,4 @@
 <button class="secondary" name="action" value="check">Check for updates</button>{% if newer and active and job.phase not in ['queued','working'] %}<button name="action" value="install">Install {{tag}}</button>{% endif %}</form>
 {% if job.phase in ['queued','working'] %}<p>The server may briefly disconnect. This page will reconnect automatically.</p><script defer src="/static/update-status.js"></script>{% endif %}</section>
 <section class="panel"><h2>Client pairing</h2><details><summary>Show pairing key</summary><code>{{pairing}}</code></details></section>
-<section class="panel"><h2>Account</h2><p>Signed in as {{username}}</p><form class="settings-actions" method="post" action="/logout"><input type="hidden" name="csrf" value="{{session.csrf}}"><button class="secondary">Sign out</button></form></section></div>{% endblock %}
+</div>{% endblock %}
