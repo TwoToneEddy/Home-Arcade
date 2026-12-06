@@ -159,16 +159,27 @@ fields.root.onchange = () => { fields.folder.value = ''; fields.exe.value = ''; 
 const matches = document.querySelector('#matches');
 const preview = document.querySelector('#art-preview');
 const clearArt = document.querySelector('#clear-art');
+const publish = document.querySelector('#publish');
 let lookupRequest = 0;
+function isGameLink() {
+  return /^(?:https?:\/\/|(?:www\.)?(?:steamdb\.info|steamgriddb\.com|store\.steampowered\.com)\/)/i.test(lookup.value.trim());
+}
 function updateGridLink() {
   const term = lookup.value.trim();
   document.querySelector('#grid-search').href = term && !term.includes('://')
     ? 'https://www.steamgriddb.com/search/grids?term=' + encodeURIComponent(term)
     : 'https://www.steamgriddb.com/';
 }
-lookup.addEventListener('input', () => { ++lookupRequest; matches.replaceChildren(); updateGridLink(); });
+lookup.addEventListener('input', event => {
+  ++lookupRequest;
+  publish.disabled = false;
+  matches.replaceChildren();
+  updateGridLink();
+  if (event.inputType === 'insertFromPaste' && isGameLink()) searchGames();
+});
 clearArt.onclick = () => {
   ++lookupRequest;
+  publish.disabled = false;
   fields.selection.value = '';
   preview.textContent = 'Select a search result to import the original Steam artwork.';
   matches.replaceChildren();
@@ -176,6 +187,7 @@ clearArt.onclick = () => {
 };
 async function selectGame(item) {
   const id = ++lookupRequest;
+  publish.disabled = true;
   matches.textContent = 'Fetching original Steam artwork…';
   try {
     const response = await fetch('/editor/import/' + item.id, {method: 'POST', body: new URLSearchParams({csrf: fields.csrf.value})});
@@ -194,24 +206,33 @@ async function selectGame(item) {
       preview.append(image);
     }
     clearArt.hidden = false;
-    matches.textContent = 'Selected ' + game.name;
+    matches.textContent = slots.length
+      ? game.name + ' · Imported ' + slots.map(([slot]) => slot).join(', ') + '.'
+      : game.name + ' · No original assets were available. Publish to use generated title artwork.';
   } catch (error) {
     if (id === lookupRequest) matches.textContent = error.message || 'Lookup failed. Try again.';
+  } finally {
+    if (id === lookupRequest) publish.disabled = false;
   }
 }
 async function searchGames() {
   const id = ++lookupRequest;
-  matches.textContent = 'Searching…';
+  const direct = isGameLink();
+  publish.disabled = direct;
+  matches.textContent = direct ? 'Looking up game link…' : 'Searching…';
   try {
     const response = await fetch('/editor/search?' + new URLSearchParams({q: lookup.value}));
     const items = await response.json();
     if (!response.ok) throw new Error(items.error);
     if (id !== lookupRequest) return;
     matches.replaceChildren();
+    if (direct && items.length === 1) return selectGame(items[0]);
     for (const item of items) matches.append(addButton(item.name + ' · ' + item.id, () => selectGame(item)));
     if (!items.length) matches.textContent = 'No Steam releases found. Try another title or enter the details below.';
   } catch (error) {
     if (id === lookupRequest) matches.textContent = error.message || 'Search failed. Try again.';
+  } finally {
+    if (id === lookupRequest) publish.disabled = false;
   }
 }
 document.querySelector('#search').onclick = searchGames;

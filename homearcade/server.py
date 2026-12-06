@@ -213,16 +213,28 @@ def create_app(roots, state, token):
     def search_games():
         term = request.args.get("q", "").strip()
         if not 2 <= len(term) <= 240:
-            return jsonify(error="Enter a game title or SteamGridDB game link."), 400
+            return jsonify(
+                error="Enter a game title or a game link from SteamDB, SteamGridDB or Steam."
+            ), 400
         grid = re.fullmatch(
-            r"https?://(?:www\.)?steamgriddb\.com/game/(\d{1,12})(?:[/?#].*)?", term
+            r"(?:https?://)?(?:www\.)?steamgriddb\.com/game/([0-9]{1,12})(?:[/?#].*)?",
+            term,
+            re.IGNORECASE,
+        )
+        app_link = re.fullmatch(
+            r"(?:https?://)?(?:(?:www\.)?steamdb\.info/app|store\.steampowered\.com/app|(?:www\.)?steamgriddb\.com/steam)"
+            r"/([1-9][0-9]{0,9})(?:[/?#].*)?",
+            term,
+            re.IGNORECASE,
         )
         try:
+            if app_link:
+                return jsonify([{"id": int(app_link[1])}])
             if grid:
                 return jsonify(metadata.grid_match(int(grid[1])))
             if "://" in term:
                 raise ValueError(
-                    "Paste a SteamGridDB link containing /game/ and the game ID."
+                    "Use a SteamDB or Steam store /app/ link, or a SteamGridDB /game/ link."
                 )
             return jsonify(metadata.search(term))
         except (requests.RequestException, ValueError, KeyError) as error:

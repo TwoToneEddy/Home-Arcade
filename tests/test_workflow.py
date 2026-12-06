@@ -150,6 +150,24 @@ class LibraryWorkflow(unittest.TestCase):
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
 
+    def test_editor_resolves_steam_app_links(self):
+        for link in (
+            "https://steamdb.info/app/3265700/info/",
+            "store.steampowered.com/app/3265700/Vampire_Crawlers/",
+            "https://www.steamgriddb.com/steam/3265700",
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(
+                    self.admin.get("/editor/search", query_string={"q": link}).json,
+                    [{"id": 3265700}],
+                )
+        self.assertEqual(
+            self.admin.get(
+                "/editor/search", query_string={"q": "https://steamdb.info/charts/"}
+            ).status_code,
+            400,
+        )
+
     def test_editor_browses_library_and_publishes_cached_art(self):
         browse = "/editor/files"
         self.assertEqual(

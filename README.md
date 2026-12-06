@@ -88,9 +88,9 @@ For a foreground server or multiple library roots, use the following command wit
 
 Choose **Add game → Browse server files**, open the game's folder and select its launch executable. Home Arcade fills in both paths. If the executable lives in a subfolder such as `bin/`, select **Use this game folder** at the installation root first, then navigate to the executable. Longshot and Lantern Engine entries only need the folder. You can also enter paths manually.
 
-Under **Find a game**, search the suggested title or paste a SteamGridDB game page URL and select the matching Steam release. **Find on SteamGridDB ↗** opens the website's search. The editor fills in the Steam title and description and previews the available original cover, hero, logo and icon. This uses public Steam metadata and SteamGridDB's Steam links without an API key. Games without a matching Steam release can use a manually entered title and custom images.
+Under **Find a game**, paste a SteamDB, SteamGridDB or Steam store game link to import its available original artwork automatically. For a title search, choose a result to import it. **Find on SteamGridDB ↗** opens the website's search. The editor fills in the Steam title and description and previews the available original cover, hero, logo and icon. This uses public Steam metadata and SteamGridDB's Steam links without an API key. Games without a matching Steam release can use a manually entered title and custom images.
 
-Imported artwork is stored in the server data volume and included in the client download. Individual **Custom image paths** override the corresponding imported images. Missing slots use generated title artwork. You can also open an existing entry, select its Steam release and publish to offer clients an update.
+Imported artwork is stored in the server data volume and included in the client download. Individual **Override artwork (optional)** override the corresponding imported images. Missing slots use generated title artwork. You can also open an existing entry, select its Steam release and publish to offer clients an update.
 
 Enter the actual game executable so the launcher can wait until gameplay ends. Use **Add argument** for each launch option. For prerequisites choose **Add installer**, enter a relative path such as `redist/vc_redist.x64.exe`, then add arguments such as `/install`, `/quiet` and `/norestart`. Prerequisites run in the order shown. Use executable installers with unattended arguments appropriate to each installer.
 
@@ -133,11 +133,11 @@ The plugin uses the current Steam account and the same default game folder as th
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.4` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.5` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.1.5
+git push origin v0.1.5
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
