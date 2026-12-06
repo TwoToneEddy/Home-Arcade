@@ -83,7 +83,7 @@ class LibraryWorkflow(unittest.TestCase):
         self.assertEqual(exported["schema_version"], 1)
         game, = exported["games"]
         root = Path(exported["library_roots"][game["root"]])
-        self.assertEqual(root / game["folder"], self.source)
+        self.assertTrue((root / game["folder"]).samefile(self.source))
         manifest = self.c.api("GET", f"/api/{self.gid}/manifest").json()
         self.assertEqual(game.pop("files"), manifest["files"])
         self.assertEqual(game, manifest["game"])
