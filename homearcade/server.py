@@ -485,6 +485,7 @@ def create_app(roots, state, token, imports=None):
                     source.unlink(missing_ok=True)
         except (OSError, ValueError, IndexError, KeyError, TypeError) as e:
             if request.accept_mimetypes.best == "application/json":
+                app.logger.warning("Game publication failed: %s", e)
                 return jsonify(error=str(e)), 400
             abort(400, str(e))
         if request.accept_mimetypes.best == "application/json":

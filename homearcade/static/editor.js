@@ -339,17 +339,27 @@ if (archiveBrowse) {
     event.preventDefault();
     if (importing || publish.disabled) return;
     importing = true;
+    const publishError = document.querySelector('#publish-error');
+    publishError.hidden = true;
     try {
       publish.disabled = true;
       publish.textContent = 'Extracting and publishing…';
       const response = await fetch(form.action, {
         method: 'POST', body: new FormData(form), headers: {Accept: 'application/json'}
       });
-      if (!response.ok) throw new Error((await response.json()).error);
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        const fallback = response.status === 403
+          ? 'Refresh the page to renew your session, then select the archive again.'
+          : 'Check the server logs for this request.';
+        throw new Error(result?.error || `Server returned HTTP ${response.status}. ${fallback}`);
+      }
+      if (!result?.id) throw new Error('The server did not confirm publication. Check the library before retrying.');
       location.assign('/');
     } catch (error) {
-      archiveStatus.textContent = error.message || 'Import failed. Check the destination and try again.';
-      archiveStatus.scrollIntoView({block: 'center'});
+      publishError.textContent = 'Publish failed. ' + (error.message || 'Check the server connection.');
+      publishError.hidden = false;
+      publishError.focus();
       publish.disabled = false;
       publish.textContent = 'Publish version';
     } finally {
