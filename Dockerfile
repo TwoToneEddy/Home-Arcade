@@ -4,7 +4,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ENV HOMEARCADE_CLIENT_DIR=/opt/homearcade/dist/clients
 WORKDIR /opt/homearcade
 COPY . .
-RUN apt-get update && apt-get install -y --no-install-recommends unar && rm -rf /var/lib/apt/lists/*
+# Debian distributes the upstream RAR decoder in its non-free component.
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install -y --no-install-recommends unrar \
+    && rm -rf /var/lib/apt/lists/*
 RUN python -m pip install --no-cache-dir '.[server]' \
     && groupadd --gid 10001 homearcade \
     && useradd --system --uid 10001 --gid homearcade --no-create-home homearcade \

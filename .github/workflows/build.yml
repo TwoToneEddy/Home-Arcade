@@ -153,6 +153,15 @@ jobs:
           curl -fsSI http://127.0.0.1:48960/clients/windows/download
           curl -fsSI http://127.0.0.1:48960/clients/bazzite/download
           curl -fsSI http://127.0.0.1:48960/clients/decky/download
+          cp tests/fixtures/compressed.rar "$LIBRARY/compressed.rar"
+          docker compose exec -T server python - <<'PYRAR'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from homearcade.archives import inspect_archive
+          with TemporaryDirectory() as d:
+              assert inspect_archive(Path("/library/compressed.rar"), Path(d)) == ["Game.exe"]
+              assert (Path(d) / "Game.exe").read_bytes() == b"Home Arcade compressed RAR test\n" * 1000
+          PYRAR
           key_digest=$(docker compose exec -T server sha256sum /var/lib/homearcade/pairing-key)
           docker compose down
           docker compose -f compose.yaml up -d --pull never --wait --wait-timeout 120

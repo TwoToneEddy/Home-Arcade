@@ -115,7 +115,7 @@ def inspect_archive(source, dest=None):
                     with stream as src, target.open("xb") as out:
                         shutil.copyfileobj(src, out, length=1024**2)
     except rarfile.RarCannotExec as exc:
-        raise ValueError("Install unar on the server to extract compressed RAR archives.") from exc
+        raise ValueError("Install unrar on the server to extract compressed RAR archives.") from exc
     except (rarfile.Error, zipfile.BadZipFile, tarfile.TarError, EOFError, NotImplementedError) as exc:
         raise ValueError(f"Could not read archive: {exc}") from exc
     return sorted(executables, key=str.casefold)
