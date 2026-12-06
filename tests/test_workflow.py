@@ -297,13 +297,18 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertEqual(save.read("GAME/Saves/slot"), b"two words")
 
     def test_publish_archives_from_upload_and_server(self):
-        for ext in ("zip", "tar.gz"):
-            name = "Bundle." + ext
+        for ext in ("zip", "tar.gz", "rar", "RAR"):
+            name = "Upload.RAR" if ext == "RAR" else "Bundle." + ext
             path = self.source.parent / name
             program = "Nested Game/bin/My Game.exe"
+            if ext.lower() == "rar":
+                path.write_bytes((Path(__file__).parent / "fixtures/bundle.rar").read_bytes())
+                listing = self.admin.get("/editor/files", query_string={"root": 0, "source": "archives"})
+                self.assertIn({"name": name, "directory": False}, listing.json)
             if ext == "zip":
                 with zipfile.ZipFile(path, "w") as archive:
                     archive.writestr(program, b"game")
+            if ext in ("zip", "RAR"):
                 content = path.read_bytes()
                 token = ""
                 for offset in range(0, len(content), 64):
@@ -323,6 +328,8 @@ class LibraryWorkflow(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                     token = response.json["token"]
                 selected = "upload:" + token
+            elif ext == "rar":
+                selected = "server:" + name
             else:
                 with tarfile.open(path, "w:gz") as archive:
                     member = tarfile.TarInfo("./" + program)
@@ -336,7 +343,7 @@ class LibraryWorkflow(unittest.TestCase):
                 {"executables": [program]},
             )
             form = dict(
-                self.form, archive=selected, folder="Imported " + ext, exe=program
+                self.form, archive=selected, folder="Imported " + ("upload-rar" if ext == "RAR" else ext), exe=program
             )
             dest = self.source.parent / form["folder"]
             self.assertEqual(

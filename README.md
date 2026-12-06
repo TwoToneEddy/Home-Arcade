@@ -48,7 +48,7 @@ For updater logs, use `journalctl --user -u homearcade-update.service`. To disab
 Use Python 3.10 or newer. Place this project in `/opt/homearcade`, then run the following from that directory.
 
 ```sh
-sudo apt install python3-venv
+sudo apt install python3-venv unar
 sudo python3 -m venv .venv
 sudo .venv/bin/pip install '.[server]'
 ```
@@ -96,15 +96,15 @@ Enter the actual game executable so the launcher can wait until gameplay ends. U
 
 Choose **Publish version** after changing source files, settings or artwork. Publishing hashes the files and assigns an update revision, even when the display version stays the same. Keep the published source tree available and stable during transfers. Removing an entry unregisters it from the catalog.
 
-### Import a ZIP or TAR
+### Import a ZIP, TAR or RAR
 
-In **Add game → Import a ZIP or TAR archive**, choose **Browse server archives** or select a file from the device running your browser. Browser uploads transfer in 8 MiB chunks. The server browser starts in the library by default.
+In **Add game → Import a ZIP, TAR or RAR archive**, choose **Browse server archives** or select a file from the device running your browser. Browser uploads transfer in 8 MiB chunks. The server browser starts in the library by default.
 
 To browse across disks on the Docker host, set `IMPORTS="/"` in the Compose installation’s `.env` and run `docker compose up -d --wait`. Reopen **Browse server archives** and navigate from the host root, for example through **mnt → storage → data**. This gives the container a read-only view of the host filesystem. Anyone who can use the server UI can browse directories and import supported archives readable by container UID 10001. To limit browsing to your storage disk, use `IMPORTS="/mnt/storage"` instead. `LIBRARY` still controls where games are extracted.
 
 A native server can set `HOMEARCADE_IMPORTS` to a source directory separate from its state directory.
 
-Check the new destination folder and executable, paste the game's SteamGridDB link in **Find a game**, and check the artwork preview. Choose **Publish version** to extract the archive and add the entry to the catalog for all clients. ZIP, TAR, TAR.GZ, TAR.BZ2 and TAR.XZ are supported. The folder name must be unused. Failed imports leave existing games and the source archive intact.
+Check the new destination folder and executable, paste the game's SteamGridDB link in **Find a game**, and check the artwork preview. Choose **Publish version** to extract the archive and add the entry to the catalog for all clients. Single-volume, unencrypted RAR, ZIP, TAR, TAR.GZ, TAR.BZ2 and TAR.XZ are supported. The folder name must be unused. Failed imports leave existing games and the source archive intact.
 
 The server needs space for extraction and permission to create a folder at the library root. For your Compose server, if that root is `/mnt/storage/data/games` and it is owned by a different user, one option on a filesystem with ACL support is `sudo setfacl -m u:10001:rwx /mnt/storage/data/games`. For the native systemd service, allow the library in `ReadWritePaths=` and grant the service user write access there.
 
@@ -164,11 +164,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.10` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.11` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.10
-git push origin v0.1.10
+git tag v0.1.11
+git push origin v0.1.11
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

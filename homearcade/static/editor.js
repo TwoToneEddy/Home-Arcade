@@ -279,7 +279,7 @@ async function loadArchive(filename, getSource) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
     fields.archive.value = source;
-    const folder = filename.replace(/\.(zip|tar(?:\.(?:gz|bz2|xz))?|tgz|tbz2|txz)$/i, '');
+    const folder = filename.replace(/\.(rar|zip|tar(?:\.(?:gz|bz2|xz))?|tgz|tbz2|txz)$/i, '');
     fields.folder.value = folder;
     suggestTitle(folder);
     const programs = data.executables;

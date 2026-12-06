@@ -10,13 +10,28 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
+import rarfile
+
 from .common import relative
 
-EXTENSIONS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".zip", ".tar")
+EXTENSIONS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".zip", ".tar", ".rar")
 
 
 def extension(name):
     return next((ext for ext in EXTENSIONS if name.lower().endswith(ext)), "")
+
+
+def check_rar_header(info):
+    if info.type == rarfile.RAR_BLOCK_MAIN and info.flags & rarfile.RAR_MAIN_VOLUME:
+        raise ValueError("Choose a single-volume RAR archive.")
+
+
+def open_archive(source, ext):
+    if ext == ".rar":
+        return rarfile.RarFile(source, errors="strict", info_callback=check_rar_header, part_only=True)
+    if ext == ".zip":
+        return zipfile.ZipFile(source)
+    return tarfile.open(source, "r:*")
 
 
 def members(archive):
@@ -25,6 +40,17 @@ def members(archive):
             kind = stat.S_IFMT(info.external_attr >> 16)
             if kind not in (0, stat.S_IFDIR, stat.S_IFREG) or info.flag_bits & 1:
                 raise ValueError("Encrypted archives and links are unsupported.")
+            yield info.filename, info.is_dir(), info.file_size, info
+    elif isinstance(archive, rarfile.RarFile):
+        if archive.needs_password():
+            raise ValueError("Password-protected RAR archives are unsupported.")
+        for info in archive.infolist():
+            if info.file_redir or info.is_symlink() or not (info.is_dir() or info.is_file()):
+                raise ValueError("Archive contains a link or special entry.")
+            if info.host_os == rarfile.RAR_OS_UNIX and stat.S_IFMT(info.mode or 0) not in (
+                0, stat.S_IFDIR, stat.S_IFREG,
+            ):
+                raise ValueError("Archive contains a special entry.")
             yield info.filename, info.is_dir(), info.file_size, info
     else:
         for info in archive:
@@ -38,14 +64,13 @@ def members(archive):
 def inspect_archive(source, dest=None):
     ext = extension(source.name)
     if not ext:
-        raise ValueError("Choose a ZIP or TAR archive.")
+        raise ValueError("Choose a ZIP, TAR or RAR archive.")
     seen = {}
     files = set()
     executables = []
     available = shutil.disk_usage(dest).free if dest else None
-    opener = zipfile.ZipFile if ext == ".zip" else tarfile.open
     try:
-        with opener(source, "r" if ext == ".zip" else "r:*") as archive:
+        with open_archive(source, ext) as archive:
             for index, (raw, directory, size, member) in enumerate(members(archive)):
                 if index >= 500000:
                     raise ValueError("Archive contains too many entries.")
@@ -84,12 +109,14 @@ def inspect_archive(source, dest=None):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     stream = (
                         archive.open(member)
-                        if ext == ".zip"
+                        if ext in (".zip", ".rar")
                         else archive.extractfile(member)
                     )
                     with stream as src, target.open("xb") as out:
                         shutil.copyfileobj(src, out, length=1024**2)
-    except (zipfile.BadZipFile, tarfile.TarError, EOFError, NotImplementedError) as exc:
+    except rarfile.RarCannotExec as exc:
+        raise ValueError("Install unar on the server to extract compressed RAR archives.") from exc
+    except (rarfile.Error, zipfile.BadZipFile, tarfile.TarError, EOFError, NotImplementedError) as exc:
         raise ValueError(f"Could not read archive: {exc}") from exc
     return sorted(executables, key=str.casefold)
 
@@ -136,7 +163,7 @@ def library_folder(destination, source=None):
 
 def uploaded_path(directory, token):
     if not re.fullmatch(
-        r"[a-f0-9]{32}(?:\.tar\.(?:gz|xz|bz2)|\.(?:zip|tar|tgz|tbz2|txz))", token
+        r"[a-f0-9]{32}(?:\.tar\.(?:gz|xz|bz2)|\.(?:rar|zip|tar|tgz|tbz2|txz))", token
     ):
         raise ValueError("Invalid archive upload.")
     return directory / token
