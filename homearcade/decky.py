@@ -225,6 +225,7 @@ def dispatch(request):
         c.install(
             gid,
             live_steam=True,
+            progress=lambda value: print(f"HOMEARCADE_PERCENT {value}", flush=True),
             report=lambda msg: print("HOMEARCADE_PROGRESS " + msg, flush=True),
         )
         return True

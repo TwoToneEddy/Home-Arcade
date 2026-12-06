@@ -141,6 +141,8 @@ For Windows games on either desktop, the shortcut's **Target** is the installed 
 
 Exit Steam completely before installing, patching, repairing or uninstalling games with either desktop client. The Decky plugin applies shortcut and artwork changes while Steam is running.
 
+Windows, Bazzite and Decky show download progress as a percentage of the game file bytes needed for the install or update. On Decky, reopen the sidebar during a download to see its current progress.
+
 Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
 
 ## Install in Gaming Mode with Decky Loader
@@ -158,11 +160,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.9` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.10` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.9
-git push origin v0.1.9
+git tag v0.1.10
+git push origin v0.1.10
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

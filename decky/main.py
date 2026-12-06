@@ -74,7 +74,9 @@ class Plugin:
                 if line.startswith("HOMEARCADE_RESULT "):
                     result = json.loads(line.removeprefix("HOMEARCADE_RESULT "))
                 elif progress and line.startswith("HOMEARCADE_PROGRESS "):
-                    progress(line.removeprefix("HOMEARCADE_PROGRESS "))
+                    progress(message=line.removeprefix("HOMEARCADE_PROGRESS "))
+                elif progress and line.startswith("HOMEARCADE_PERCENT "):
+                    progress(percent=int(line.removeprefix("HOMEARCADE_PERCENT ")))
             if await proc.wait():
                 message = (await errors).decode(errors="replace").strip().splitlines()
                 raise RuntimeError(
@@ -125,7 +127,7 @@ class Plugin:
             try:
                 await self._invoke(
                     {"action": action, "gid": gid, "account": account},
-                    lambda text: job.update(message=text),
+                    job.update,
                 )
                 job.update(state="done", message="Files ready")
             except Exception as exc:

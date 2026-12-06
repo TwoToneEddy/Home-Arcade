@@ -7,7 +7,7 @@ type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
 type Library = {pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
 type Shortcut = {windows: boolean; name: string; exe: string; directory: string; options: string; appid?: number};
-type Job = {id: string; gid: string; account: string; action: string; state: string; message: string};
+type Job = {id: string; gid: string; account: string; action: string; state: string; percent?: number; message: string};
 const request = callable<[Record<string, unknown>], unknown>("request");
 const start = callable<[string,string,string], Job>("start");
 const status = callable<[], Job | null>("status");
@@ -222,6 +222,11 @@ function Panel() {
   return <>
     <PanelSection title="Home Arcade">
       {job && <PanelSectionRow>{job.action} · {job.message}</PanelSectionRow>}
+      {job?.state === "working" && job.percent !== undefined && job.percent >= 0 &&
+        <PanelSectionRow><div style={{width:"100%"}}>
+          Downloading · {job.percent}%
+          <progress aria-label="Game download progress" max={100} value={job.percent} style={{width:"100%"}} />
+        </div></PanelSectionRow>}
       {message && <PanelSectionRow>{message}</PanelSectionRow>}
       {lib?.message && <PanelSectionRow>Offline · {lib.message}</PanelSectionRow>}
       {pending ? <>

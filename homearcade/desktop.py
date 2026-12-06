@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QProgressBar,
     QStyle,
     QStyledItemDelegate,
     QToolButton,
@@ -186,6 +187,7 @@ class Events(QObject):
     success = Signal(object)
     failed = Signal(str)
     progress = Signal(str)
+    download_percent = Signal(int)
 
 
 class Pair(QDialog):
@@ -475,9 +477,20 @@ class Library(QWidget):
         self.status = label("", "muted")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.download_bar = QProgressBar()
+        self.download_bar.setAccessibleName("Game download progress")
+        self.download_bar.setFormat("Downloading  %p%")
+        self.download_bar.hide()
+        layout.addWidget(self.download_bar)
+        self.events.download_percent.connect(self.show_download_percent)
         self.populate()
         if settings()["key"]:
             QTimer.singleShot(0, lambda: self.job(load_library, "Loading library…"))
+
+    def show_download_percent(self, percent):
+        self.download_bar.setVisible(percent >= 0)
+        if percent >= 0:
+            self.download_bar.setValue(percent)
 
     def show_status(self, text):
         self.status.setText(text)
@@ -626,12 +639,14 @@ class Library(QWidget):
         threading.Thread(target=run, daemon=False).start()
 
     def loaded(self, result):
+        self.download_bar.hide()
         self.games, self.installed, self.images, self.online, notice = result
         self.busy = False
         self.populate()
         self.show_status(notice)
 
     def failed(self, msg):
+        self.download_bar.hide()
         self.busy = False
         self.detail()
         self.show_status(msg)
@@ -660,7 +675,7 @@ class Library(QWidget):
             elif action == "Uninstall":
                 c.uninstall(gid)
             else:
-                c.install(gid, action == "Full download", report)
+                c.install(gid, action == "Full download", report, progress=self.events.download_percent.emit)
             return load_library(report)
 
         self.job(run, action + "…")

@@ -113,6 +113,19 @@ class LibraryWorkflow(unittest.TestCase):
             self.install(full=True)
         self.assertEqual((self.dest / "Game.exe").read_bytes(), b"second version")
 
+    def test_download_progress_during_resumed_patch(self):
+        self.install()
+        source = self.source / "Game.exe"
+        block = b"x" * 1024**2
+        source.write_bytes(block * 4)
+        self.assertEqual(self.admin.post("/edit/" + self.gid, data=self.form).status_code, 302)
+        cache = self.state / "download"
+        cache.mkdir()
+        (cache / (digest(source) + ".part")).write_bytes(block)
+        progress = []
+        self.c.install(self.gid, progress=progress.append)
+        self.assertEqual(progress, [0, 25, 50, 75, 100, -1])
+
     def test_offline_conflict_restore_and_uninstall(self):
         self.install()
         save = self.dest / "Saves/slot.sav"

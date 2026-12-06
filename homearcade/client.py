@@ -91,7 +91,7 @@ class Client:
                 shutil.rmtree(p)
         journal.unlink()
 
-    def download(self, gid, name, size, sha, cache):
+    def download(self, gid, name, size, sha, cache, progress=None):
         part = cache / (sha + ".part")
         start = part.stat().st_size if part.exists() else 0
         if start > size:
@@ -107,9 +107,15 @@ class Client:
                     f"bytes {start}-"
                 ):
                     raise ValueError("Server returned an unexpected download range")
+                received = start if append else 0
+                if progress:
+                    progress(received)
                 with part.open("ab" if append else "wb") as f:
                     for block in r.iter_content(1024**2):
                         f.write(block)
+                        received += len(block)
+                        if progress:
+                            progress(min(received, size))
         if part.stat().st_size != size or digest(part) != sha:
             part.unlink()
             raise ValueError(
@@ -122,7 +128,7 @@ class Client:
             return Path(installed["path"])
         return Path(self.config["install"]).expanduser().resolve() / gid
 
-    def install(self, gid, full=False, report=print, *, live_steam=False):
+    def install(self, gid, full=False, report=print, *, live_steam=False, progress=None):
         import uuid
 
         state = self.state(gid)
@@ -169,18 +175,41 @@ class Client:
                         continue
                     if path.is_file() and digest(path) == old["files"][name][1]:
                         path.unlink()
-                for index, (name, (size, sha)) in enumerate(files.items(), 1):
+                report("Checking game files…")
+                downloads = []
+                for name, (size, sha) in files.items():
                     path = inside(stage, name)
-                    report(f"{index}/{len(files)}  {name}")
                     if path.is_file() and any(
                         (dest / name).is_relative_to(d) for d in protected
                     ):
                         continue
                     if not full and path.is_file() and digest(path) == sha:
                         continue
-                    part = self.download(gid, name, size, sha, cache)
+                    downloads.append((name, path, size, sha))
+
+                total = sum(size for _, _, size, _ in downloads)
+                completed = 0
+                last_percent = None
+
+                def update_progress(received):
+                    nonlocal last_percent
+                    if progress and total:
+                        percent = (completed + received) * 100 // total
+                        if percent != last_percent:
+                            progress(percent)
+                            last_percent = percent
+
+                update_progress(0)
+                for index, (name, path, size, sha) in enumerate(downloads, 1):
+                    report(f"{index}/{len(downloads)}  {name}")
+                    part = self.download(gid, name, size, sha, cache, update_progress)
+                    update_progress(size)
+                    completed += size
                     path.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(part, path)
+                if progress and total:
+                    progress(-1)
+                report("Finishing installation…")
                 if dest.exists():
                     dest.replace(backup)
                 stage.replace(dest)
