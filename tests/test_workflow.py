@@ -396,11 +396,13 @@ class LibraryWorkflow(unittest.TestCase):
                 self.admin.get(
                     "/editor/archive", query_string={"source": selected}
                 ).json,
-                {"executables": [program]},
+                {"executables": [program], "size": 4, "can_delete": selected.startswith("server:")},
             )
             form = dict(
                 self.form, archive=selected, folder="Imported " + ("upload-rar" if ext == "RAR" else ext), exe=program
             )
+            if ext == "tar.gz":
+                form["delete_source"] = "on"
             dest = self.source.parent / form["folder"]
             self.assertEqual(
                 self.admin.post(
@@ -409,9 +411,10 @@ class LibraryWorkflow(unittest.TestCase):
                 400,
             )
             self.assertFalse(dest.exists())
+            self.assertTrue(path.exists())
             self.assertEqual(self.admin.post("/edit/", data=form).status_code, 302)
             self.assertEqual((dest / program).read_bytes(), b"game")
-            self.assertTrue(path.exists())
+            self.assertEqual(path.exists(), ext != "tar.gz")
             self.assertEqual(self.admin.post("/edit/", data=form).status_code, 400)
             game = next(
                 g
@@ -445,6 +448,53 @@ class LibraryWorkflow(unittest.TestCase):
                 [e["Exe"] for e in repaired.values() if e["appid"] == old_id],
                 [f'"{exe}"'],
             )
+
+    def test_import_reports_bytes_and_preserves_replaced_archive(self):
+        from homearcade import archives
+
+        archive = self.source.parent / "incoming.zip"
+        content = b"x" * (1024**2 + 10)
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Game.exe", content)
+        ticket = "a" * 32
+        observer = self.admin.application.test_client()
+        with observer.session_transaction() as session:
+            session["csrf"] = self.csrf
+        events = []
+
+        def record(advance):
+            def report(size):
+                advance(size)
+                events.append(observer.get("/editor/archive/progress/" + ticket).json)
+            return report
+
+        inspect = archives.inspect_archive
+
+        def extract(source, stage, advance):
+            return inspect(source, stage, record(advance))
+
+        def verify(path, advance):
+            checksum = digest(path, record(advance))
+            replacement = archive.with_suffix(".new")
+            replacement.write_bytes(b"new download")
+            replacement.replace(archive)
+            return checksum
+
+        with patch.object(archives, "inspect_archive", extract), patch("homearcade.server.digest", verify):
+            response = self.admin.post("/edit/", data=dict(
+                self.form, archive="server:incoming.zip", folder="Imported",
+                progress_ticket=ticket, delete_source="on",
+            ), follow_redirects=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Game published. Could not delete incoming.zip", response.data)
+        self.assertEqual(archive.read_bytes(), b"new download")
+        self.assertEqual(events, [
+            {"phase": phase, "completed": completed}
+            for phase in ("Extracting", "Verifying game files")
+            for completed in (1024**2, len(content))
+        ])
+        self.assertEqual(observer.get("/editor/archive/progress/" + ticket).json["phase"], "Preparing")
 
     def test_reject_archive_links_and_paths(self):
         from homearcade.archives import inspect_archive

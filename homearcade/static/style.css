@@ -15,3 +15,5 @@ a{color:var(--accent)}h1,h2,h3,p{margin:0}h1,h2,h3{font-family:Barlow,"Arial Nar
 
 .settings-actions{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0 0}.panel code{overflow-wrap:anywhere}
 @media(max-width:460px){.mast-inner{height:auto;flex-wrap:wrap;padding-block:8px;gap:4px 14px}.mast-inner nav{min-height:36px;gap:12px}}
+
+#delete-source input{width:auto;accent-color:var(--accent)}#import-progress progress{width:100%;accent-color:var(--accent)}

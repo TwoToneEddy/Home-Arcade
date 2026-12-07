@@ -17,7 +17,7 @@ services:
       - type: bind
         source: ${IMPORTS:-${LIBRARY}}
         target: /imports
-        read_only: true
+        read_only: ${IMPORTS_READ_ONLY:-true}
         bind:
           create_host_path: false
       - server-data:/var/lib/homearcade

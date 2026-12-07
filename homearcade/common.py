@@ -37,11 +37,13 @@ def inside(root, name):
     return target
 
 
-def digest(path):
+def digest(path, advance=None):
     h = hashlib.sha256()
     with path.open("rb") as f:
         for block in iter(lambda: f.read(1024 * 1024), b""):
             h.update(block)
+            if advance:
+                advance(len(block))
     return h.hexdigest()
 
 

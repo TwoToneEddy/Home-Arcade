@@ -257,7 +257,51 @@ const clearArchiveButton = document.querySelector('#cancel-archive');
 const uploadInput = document.querySelector('#upload-archive');
 const archiveBrowse = document.querySelector('#browse-archives');
 
+const deleteSource = document.querySelector('#delete-source');
+const progress = document.querySelector('#import-progress');
+let archiveSize = 0;
+
+function trackImport(ticket) {
+  const bar = progress.querySelector('progress');
+  const label = progress.querySelector('span');
+  const controller = new AbortController();
+  let timer;
+  label.textContent = 'Preparing import…';
+  bar.removeAttribute('value');
+  progress.hidden = false;
+  async function refresh() {
+    try {
+      const response = await fetch('/editor/archive/progress/' + ticket, {signal: controller.signal});
+      if (response.ok) {
+        const {phase, completed} = await response.json();
+        if (controller.signal.aborted) return;
+        if (archiveSize && (phase === 'Extracting' || phase === 'Verifying game files')) {
+          const percent = Math.min(100, Math.floor(completed * 100 / archiveSize));
+          bar.value = percent;
+          label.textContent = phase + ' · ' + percent + '%';
+        } else if (phase === 'Publishing') {
+          bar.removeAttribute('value');
+          label.textContent = 'Publishing library entry…';
+        }
+      }
+    } catch {
+      // The publish response reports the outcome even if a progress update is missed.
+    }
+    if (!controller.signal.aborted) timer = setTimeout(refresh, 600);
+  }
+  timer = setTimeout(refresh, 200);
+  return () => {
+    controller.abort();
+    clearTimeout(timer);
+    progress.hidden = true;
+  };
+}
+
 function clearArchive() {
+  deleteSource.hidden = true;
+  fields.delete_source.checked = false;
+  fields.delete_source.disabled = true;
+  archiveSize = 0;
   fields.archive.value = '';
   fields.folder.value = '';
   fields.exe.value = '';
@@ -279,6 +323,10 @@ async function loadArchive(filename, getSource) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error);
     fields.archive.value = source;
+    archiveSize = data.size;
+    deleteSource.hidden = !source.startsWith('server:');
+    fields.delete_source.disabled = !data.can_delete;
+    document.querySelector('#delete-hint').hidden = data.can_delete;
     const folder = filename.replace(/\.(rar|zip|tar(?:\.(?:gz|bz2|xz))?|tgz|tbz2|txz)$/i, '');
     fields.folder.value = folder;
     suggestTitle(folder);
@@ -341,11 +389,16 @@ if (archiveBrowse) {
     importing = true;
     const publishError = document.querySelector('#publish-error');
     publishError.hidden = true;
+    const ticket = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+    const stopProgress = trackImport(ticket);
     try {
       publish.disabled = true;
       publish.textContent = 'Extracting and publishing…';
+      const body = new FormData(form);
+      body.set('progress_ticket', ticket);
       const response = await fetch(form.action, {
-        method: 'POST', body: new FormData(form), headers: {Accept: 'application/json'}
+        method: 'POST', body, headers: {Accept: 'application/json'}
       });
       const result = await response.json().catch(() => null);
       if (!response.ok) {
@@ -363,6 +416,7 @@ if (archiveBrowse) {
       publish.disabled = false;
       publish.textContent = 'Publish version';
     } finally {
+      stopProgress();
       importing = false;
     }
   });

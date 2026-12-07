@@ -18,6 +18,7 @@ import requests
 from filelock import FileLock
 from flask import (
     Flask,
+    flash,
     Response,
     abort,
     jsonify,
@@ -265,11 +266,29 @@ def create_app(roots, state, token, imports=None):
         except (OSError, ValueError, KeyError) as exc:
             return jsonify(error=str(exc)), 400
 
+    active_imports = {}
+
+    @app.get("/editor/archive/progress/<ticket>")
+    def archive_progress(ticket):
+        phase, completed = active_imports.get((session.get("csrf"), ticket), ("Preparing", 0))
+        response = jsonify(phase=phase, completed=completed)
+        response.cache_control.no_store = True
+        return response
+
     @app.get("/editor/archive")
     def inspect_archive():
         try:
             source = archive_source(request.args["source"])
-            return jsonify(executables=archives.inspect_archive(source))
+            total = 0
+
+            def count(size):
+                nonlocal total
+                total += size
+
+            programs = archives.inspect_archive(source, advance=count)
+            server_file = request.args["source"].startswith("server:")
+            return jsonify(executables=programs, size=total,
+                           can_delete=server_file and os.access(source.parent, os.W_OK | os.X_OK))
         except (OSError, ValueError, KeyError) as exc:
             return jsonify(error=str(exc)), 400
 
@@ -395,6 +414,7 @@ def create_app(roots, state, token, imports=None):
                 history=history,
                 head=head[0]["id"] if head else None,
             )
+        progress_key = None
         try:
             f = request.form
             gid = gid or uuid.uuid4().hex
@@ -428,7 +448,25 @@ def create_app(roots, state, token, imports=None):
                 raise ValueError(
                     "Archive imports require a new top-level library folder."
                 )
-            with archives.library_folder(folder(g), source) as (base, commit_files):
+            delete_source = archive.startswith("server:") and f.get("delete_source") == "on"
+            original = source.stat() if delete_source else None
+            ticket = f.get("progress_ticket", "")
+            phase = "Extracting"
+            completed = 0
+
+            def advance(size):
+                nonlocal completed
+                completed += size
+                active_imports[progress_key] = (phase, completed)
+
+            if source and re.fullmatch(r"[a-f0-9]{32}", ticket):
+                progress_key = (session["csrf"], ticket)
+                advance(0)
+            report = advance if progress_key else None
+            with archives.library_folder(folder(g), source, report) as (base, commit_files):
+                phase, completed = "Verifying game files", 0
+                if report:
+                    report(0)
                 if not isinstance(g["args"], list) or not all(
                     isinstance(x, str) for x in g["args"]
                 ):
@@ -467,7 +505,7 @@ def create_app(roots, state, token, imports=None):
                         if name.casefold() in folded:
                             raise ValueError(f"Windows filename collision: {name}")
                         folded.add(name.casefold())
-                        files[name] = [path.stat().st_size, digest(path)]
+                        files[name] = [path.stat().st_size, digest(path, report)]
                 if runtime != "windows":
                     g["game_input"] = runtimes.game_input(runtime, files)
                 if any(p not in files for p in required):
@@ -500,12 +538,24 @@ def create_app(roots, state, token, imports=None):
                             (art_cache / filename).stat().st_size,
                             filename[:-4],
                         ]
+                if progress_key:
+                    active_imports[progress_key] = ("Publishing", 0)
                 commit_files()
                 with closing(sqlite3.connect(db)) as con, con:
                     con.execute(
                         "REPLACE INTO games VALUES(?,?,?)",
                         (gid, json.dumps(g), json.dumps(files)),
                     )
+            if delete_source:
+                try:
+                    current = archive_source(archive).stat()
+                    if not os.path.samestat(original, current) or (
+                        original.st_size, original.st_mtime_ns
+                    ) != (current.st_size, current.st_mtime_ns):
+                        raise ValueError("The archive changed during import.")
+                    source.unlink()
+                except (ValueError, OSError) as exc:
+                    flash(f"Game published. Could not delete {source.name}. {exc}")
             if archive.startswith("upload:"):
                 with suppress(OSError):
                     source.unlink(missing_ok=True)
@@ -514,6 +564,9 @@ def create_app(roots, state, token, imports=None):
                 app.logger.warning("Game publication failed: %s", e)
                 return jsonify(error=str(e)), 400
             abort(400, str(e))
+        finally:
+            if progress_key:
+                active_imports.pop(progress_key, None)
         if request.accept_mimetypes.best == "application/json":
             return jsonify(id=gid)
         return redirect("/")

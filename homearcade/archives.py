@@ -61,7 +61,7 @@ def members(archive):
             yield info.name, info.isdir(), info.size, info
 
 
-def inspect_archive(source, dest=None):
+def inspect_archive(source, dest=None, advance=None):
     ext = extension(source.name)
     if not ext:
         raise ValueError("Choose a ZIP, TAR or RAR archive.")
@@ -113,7 +113,12 @@ def inspect_archive(source, dest=None):
                         else archive.extractfile(member)
                     )
                     with stream as src, target.open("xb") as out:
-                        shutil.copyfileobj(src, out, length=1024**2)
+                        while block := src.read(1024**2):
+                            out.write(block)
+                            if advance:
+                                advance(len(block))
+                elif advance:
+                    advance(size)
     except rarfile.RarCannotExec as exc:
         raise ValueError("Install unrar on the server to extract compressed RAR archives.") from exc
     except (rarfile.Error, zipfile.BadZipFile, tarfile.TarError, EOFError, NotImplementedError) as exc:
@@ -122,7 +127,7 @@ def inspect_archive(source, dest=None):
 
 
 @contextmanager
-def library_folder(destination, source=None):
+def library_folder(destination, source=None, advance=None):
     if source is None:
         yield destination, lambda: None
         return
@@ -133,7 +138,7 @@ def library_folder(destination, source=None):
     ) as tmp:
         stage = Path(tmp) / "game"
         stage.mkdir()
-        inspect_archive(source, stage)
+        inspect_archive(source, stage, advance)
         moved = False
 
         def commit():

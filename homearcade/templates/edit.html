@@ -12,6 +12,7 @@
 <button class="secondary browse-trigger" type="button" id="browse-archives">Browse server archives</button>
 <label>Or upload from this device<input type="file" id="upload-archive" accept=".rar,.zip,.tar,.tar.gz,.tgz,.tar.bz2,.tbz2,.tar.xz,.txz"></label>
 <input type="hidden" name="archive"><p id="archive-status" aria-live="polite"></p>
+<label id="delete-source" hidden><span><input type="checkbox" name="delete_source"> Delete source archive after publishing</span><small id="delete-hint" hidden>This folder is read-only. Choose a writable import folder to enable deletion.</small></label>
 <label id="archive-programs" hidden>Executable in archive<select id="archive-exe"></select></label>
 <button type="button" class="secondary" id="cancel-archive" hidden>Clear archive</button></details>{% endif %}
 {{field('folder','Game folder',true,'Orbit')}}<div id="game-exe">{{field('exe','Launch executable inside the game folder',false,'bin/Orbit.exe')}}</div>
@@ -28,6 +29,7 @@
 <div id="art-preview" aria-live="polite">{% if g.selection %}<p>Original Steam artwork · App {{g.steam_appid}}</p>{% for slot,path in g.imported_art.items() %}<img src="/editor/art/{{path.split('/')[-1]}}" alt="{{slot}}" title="{{slot}}">{% endfor %}{% else %}<p>Paste a game link or select a search result to import the original Steam artwork.</p>{% endif %}</div>
 <button id="clear-art" type="button" class="secondary" {% if not g.selection %}hidden{% endif %}>Clear imported artwork</button>
 <details><summary>Override artwork (optional)</summary><p>Images inside the game folder override individual slots.</p>{% for k in ['cover','banner','logo','icon'] %}<label>{{k|title}}<input name="{{k}}" value="{{g.get('art',{}).get(k,'') if k not in g.get('imported_art',{}) else ''}}"></label>{% endfor %}</details></aside></div>
+<label id="import-progress" hidden><span>Preparing import…</span><progress max="100"></progress></label>
 <p id="publish-error" class="error" role="alert" tabindex="-1" hidden></p>
 <div class="actions"><a class="button secondary" href="/">Cancel</a><button id="publish">Publish version</button></div></form>
 <dialog id="file-dialog"><div class="dialog-head"><h2>Server files</h2><button type="button" id="close-files" class="secondary">Close</button></div>
