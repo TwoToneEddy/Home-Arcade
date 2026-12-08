@@ -456,6 +456,7 @@ class LibraryWorkflow(unittest.TestCase):
         content = b"x" * (1024**2 + 10)
         with zipfile.ZipFile(archive, "w") as bundle:
             bundle.writestr("Game.exe", content)
+            bundle.writestr("assets/empty.dat", b"")
         ticket = "a" * 32
         observer = self.admin.application.test_client()
         with observer.session_transaction() as session:
@@ -470,17 +471,14 @@ class LibraryWorkflow(unittest.TestCase):
 
         inspect = archives.inspect_archive
 
-        def extract(source, stage, advance):
-            return inspect(source, stage, record(advance))
-
-        def verify(path, advance):
-            checksum = digest(path, record(advance))
+        def extract(source, stage, advance, manifest):
+            programs = inspect(source, stage, record(advance), manifest)
             replacement = archive.with_suffix(".new")
             replacement.write_bytes(b"new download")
             replacement.replace(archive)
-            return checksum
+            return programs
 
-        with patch.object(archives, "inspect_archive", extract), patch("homearcade.server.digest", verify):
+        with patch.object(archives, "inspect_archive", extract), patch("homearcade.server.digest", side_effect=AssertionError("Redundant file read")):
             response = self.admin.post("/edit/", data=dict(
                 self.form, archive="server:incoming.zip", folder="Imported",
                 progress_ticket=ticket, delete_source="on",
@@ -490,10 +488,15 @@ class LibraryWorkflow(unittest.TestCase):
         self.assertIn(b"Game published. Could not delete incoming.zip", response.data)
         self.assertEqual(archive.read_bytes(), b"new download")
         self.assertEqual(events, [
-            {"phase": phase, "completed": completed}
-            for phase in ("Extracting", "Verifying game files")
+            {"phase": "Extracting", "completed": completed}
             for completed in (1024**2, len(content))
         ])
+        imported = next(g for g in self.c.api("GET", "/api/games").json() if g["folder"] == "Imported")
+        files = self.c.api("GET", f"/api/{imported['id']}/manifest").json()["files"]
+        self.assertEqual(files, {
+            "Game.exe": [len(content), hashlib.sha256(content).hexdigest()],
+            "assets/empty.dat": [0, hashlib.sha256(b"").hexdigest()],
+        })
         self.assertEqual(observer.get("/editor/archive/progress/" + ticket).json["phase"], "Preparing")
 
     def test_reject_archive_links_and_paths(self):

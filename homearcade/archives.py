@@ -1,5 +1,6 @@
 """Inspect and extract portable game archives into newly allocated library folders."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -61,7 +62,7 @@ def members(archive):
             yield info.name, info.isdir(), info.size, info
 
 
-def inspect_archive(source, dest=None, advance=None):
+def inspect_archive(source, dest=None, advance=None, manifest=None):
     ext = extension(source.name)
     if not ext:
         raise ValueError("Choose a ZIP, TAR or RAR archive.")
@@ -112,11 +113,18 @@ def inspect_archive(source, dest=None, advance=None):
                         if ext in (".zip", ".rar")
                         else archive.extractfile(member)
                     )
+                    checksum = hashlib.sha256()
+                    written = 0
                     with stream as src, target.open("xb") as out:
                         while block := src.read(1024**2):
-                            out.write(block)
+                            written += out.write(block)
+                            checksum.update(block)
                             if advance:
                                 advance(len(block))
+                    if written != size:
+                        raise ValueError(f"Extracted size differs from archive entry: {name}")
+                    if manifest is not None:
+                        manifest[name] = [written, checksum.hexdigest()]
                 elif advance:
                     advance(size)
     except rarfile.RarCannotExec as exc:
@@ -129,7 +137,7 @@ def inspect_archive(source, dest=None, advance=None):
 @contextmanager
 def library_folder(destination, source=None, advance=None):
     if source is None:
-        yield destination, lambda: None
+        yield None, lambda: None
         return
     if destination.exists() or destination.is_symlink():
         raise ValueError("The destination already exists. Choose a new library folder.")
@@ -138,7 +146,8 @@ def library_folder(destination, source=None, advance=None):
     ) as tmp:
         stage = Path(tmp) / "game"
         stage.mkdir()
-        inspect_archive(source, stage, advance)
+        manifest = {}
+        inspect_archive(source, stage, advance, manifest)
         moved = False
 
         def commit():
@@ -159,7 +168,7 @@ def library_folder(destination, source=None, advance=None):
             moved = True
 
         try:
-            yield stage, commit
+            yield manifest, commit
         except BaseException:
             if moved:
                 shutil.rmtree(destination)

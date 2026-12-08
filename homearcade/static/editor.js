@@ -275,7 +275,7 @@ function trackImport(ticket) {
       if (response.ok) {
         const {phase, completed} = await response.json();
         if (controller.signal.aborted) return;
-        if (archiveSize && (phase === 'Extracting' || phase === 'Verifying game files')) {
+        if (archiveSize && phase === 'Extracting') {
           const percent = Math.min(100, Math.floor(completed * 100 / archiveSize));
           bar.value = percent;
           label.textContent = phase + ' · ' + percent + '%';

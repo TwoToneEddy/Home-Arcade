@@ -37,6 +37,23 @@ from .common import advertise, digest, inside, relative
 from .pairing import Pairing
 
 
+def folder_manifest(base):
+    files = {}
+    folded = set()
+    for path in sorted(base.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(
+                f"Library contains a symbolic link: {path.name}"
+            )
+        if path.is_file():
+            name = relative(path.relative_to(base).as_posix())
+            if name.casefold() in folded:
+                raise ValueError(f"Windows filename collision: {name}")
+            folded.add(name.casefold())
+            files[name] = [path.stat().st_size, digest(path)]
+    return files
+
+
 def create_app(roots, state, token, imports=None):
     roots = [Path(r).resolve(strict=True) for r in roots]
     state = Path(state).resolve()
@@ -451,22 +468,21 @@ def create_app(roots, state, token, imports=None):
             delete_source = archive.startswith("server:") and f.get("delete_source") == "on"
             original = source.stat() if delete_source else None
             ticket = f.get("progress_ticket", "")
-            phase = "Extracting"
             completed = 0
 
             def advance(size):
                 nonlocal completed
                 completed += size
-                active_imports[progress_key] = (phase, completed)
+                active_imports[progress_key] = ("Extracting", completed)
 
             if source and re.fullmatch(r"[a-f0-9]{32}", ticket):
                 progress_key = (session["csrf"], ticket)
                 advance(0)
             report = advance if progress_key else None
-            with archives.library_folder(folder(g), source, report) as (base, commit_files):
-                phase, completed = "Verifying game files", 0
-                if report:
-                    report(0)
+            destination = folder(g)
+            with archives.library_folder(destination, source, report) as (files, commit_files):
+                if progress_key:
+                    active_imports[progress_key] = ("Publishing", 0)
                 if not isinstance(g["args"], list) or not all(
                     isinstance(x, str) for x in g["args"]
                 ):
@@ -493,19 +509,8 @@ def create_app(roots, state, token, imports=None):
                     ):
                         raise ValueError("Unknown save location")
                     relative(sub)
-                files = {}
-                folded = set()
-                for path in sorted(base.rglob("*")):
-                    if path.is_symlink():
-                        raise ValueError(
-                            f"Library contains a symbolic link: {path.name}"
-                        )
-                    if path.is_file():
-                        name = relative(path.relative_to(base).as_posix())
-                        if name.casefold() in folded:
-                            raise ValueError(f"Windows filename collision: {name}")
-                        folded.add(name.casefold())
-                        files[name] = [path.stat().st_size, digest(path, report)]
+                if files is None:
+                    files = folder_manifest(destination)
                 if runtime != "windows":
                     g["game_input"] = runtimes.game_input(runtime, files)
                 if any(p not in files for p in required):
@@ -538,8 +543,6 @@ def create_app(roots, state, token, imports=None):
                             (art_cache / filename).stat().st_size,
                             filename[:-4],
                         ]
-                if progress_key:
-                    active_imports[progress_key] = ("Publishing", 0)
                 commit_files()
                 with closing(sqlite3.connect(db)) as con, con:
                     con.execute(

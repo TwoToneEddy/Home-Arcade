@@ -112,7 +112,7 @@ In **Add game → Import a ZIP, TAR or RAR archive**, choose **Browse server arc
 
 To browse across disks on the Docker host, set `IMPORTS="/"` in the Compose installation’s `.env` and run `docker compose up -d --wait`. Reopen **Browse server archives** and navigate from the host root, for example through **mnt → storage → data**. This gives the container a read-only view of the host filesystem. Anyone who can use the server UI can browse directories and import supported archives readable by container UID 10001. To limit browsing to your storage disk, use `IMPORTS="/mnt/storage"` instead. `LIBRARY` still controls where games are extracted.
 
-The publish screen shows extraction and file verification progress. To enable **Delete source archive after publishing** in Docker, point `IMPORTS` at a dedicated downloads folder (for example `/mnt/downloads`), set `IMPORTS_READ_ONLY=false` in `.env`, and run `docker compose up -d --wait`. Container UID 10001 needs write and traversal permission on the archive’s parent directory. Select the checkbox for each archive you want removed. The server deletes it only after the game appears in the catalog. A failed import keeps the archive, and a failed deletion leaves the game published and shows a warning. Browser uploads always preserve the original on your device.
+The publish screen shows extraction progress. The server calculates file checksums as it writes each file, then publishes the game. To enable **Delete source archive after publishing** in Docker, point `IMPORTS` at a dedicated downloads folder (for example `/mnt/downloads`), set `IMPORTS_READ_ONLY=false` in `.env`, and run `docker compose up -d --wait`. Container UID 10001 needs write and traversal permission on the archive’s parent directory. Select the checkbox for each archive you want removed. The server deletes it only after the game appears in the catalog. A failed import keeps the archive, and a failed deletion leaves the game published and shows a warning. Browser uploads always preserve the original on your device.
 
 A native server can set `HOMEARCADE_IMPORTS` to a source directory separate from its state directory.
 
@@ -176,11 +176,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.16` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.17` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.16
-git push origin v0.1.16
+git tag v0.1.17
+git push origin v0.1.17
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
