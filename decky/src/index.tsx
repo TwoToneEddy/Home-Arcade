@@ -1,6 +1,6 @@
 import { callable, definePlugin } from "@decky/api";
-import { ButtonItem, DropdownItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
-import { useEffect, useRef, useState } from "react";
+import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 type Game = {path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
@@ -119,6 +119,12 @@ function finish(job: Job) {
   return finishing;
 }
 
+// The Quick Access panel unmounts when the sidebar closes.
+const lastGame = new Map<string, string>();
+function libraryKey(server: string) {
+  return JSON.stringify([account(), server]);
+}
+
 function Panel() {
   const [lib,setLib] = useState<Library>();
   const [gid,select] = useState("");
@@ -133,13 +139,15 @@ function Panel() {
   const [job,setJob] = useState<Job|null>(null);
   const [message,setMessage] = useState("");
   const locked = useRef(false);
-  const game = lib?.games.find(g=>g.id===gid);
+
   async function refresh() {
     const data = await rpc<Library>("catalog");
     setLib(data);
     setPending(data.pendingPair || null);
     setServer(previous=>previous || data.server);
-    select(previous=>data.games.some(g=>g.id===previous) ? previous : data.games[0]?.id || "");
+    const remembered = lastGame.get(libraryKey(data.server));
+    select(previous => [previous, remembered].find(id => data.games.some(g => g.id === id)) || data.games[0]?.id || "");
+    setConfirm(false);
   }
   async function act(fn: () => Promise<unknown>) {
     if (locked.current) return;
@@ -252,29 +260,33 @@ function Panel() {
       </> : null}
     </PanelSection>
     {lib?.paired && !choosing && <PanelSection title="Game library">
-      {lib.games.length ? <PanelSectionRow><DropdownItem label="Game" selectedOption={gid} disabled={disabled}
-        rgOptions={lib.games.map(g=>({data:g.id,label:g.name}))}
-        onChange={option=>{select(option.data);setConfirm(false);}} /></PanelSectionRow> :
-        <PanelSectionRow>No games available. Publish a game on your server.</PanelSectionRow>}
-      {game && <>
-        <PanelSectionRow>{game.name} · {game.version} · {game.update ? "Update available" : game.installed ? "Installed" : "Available"}</PanelSectionRow>
-        <PanelSectionRow><div style={{overflowWrap:"anywhere"}}>{game.installed ? "Installed in" : "Install location"}<br/>{game.path}</div></PanelSectionRow>
-        {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
-        {game.update && btn("Install update",()=>begin("update"),!lib.online)}
-        {game.installed && (game.pending || !game.appid ?
-          btn("Repair Steam shortcut and artwork",async()=>{await register(gid);await refresh();}) :
-          btn("Open in Steam",async()=>{
-            if (!await owned(game.appid!,gid)) {await register(gid);await refresh();return;}
-            Navigation.Navigate(`/library/app/${game.appid}`); Navigation.CloseSideMenus();
-          }))}
-        {game.installed && !game.pending && !!game.appid && btn("Refresh Steam artwork and shortcut",async()=>{await register(gid);await refresh();})}
-        {game.installed && !confirm && btn("Uninstall game",async()=>setConfirm(true),!lib.online)}
-        {confirm && <>
-          <PanelSectionRow>Remove {game.name} from this device? Configured saves sync first. New or changed game files are kept beside the installation.</PanelSectionRow>
-          {btn("Confirm uninstall",()=>begin("uninstall"),!lib.online)}
-          {btn("Cancel",async()=>setConfirm(false))}
+      {!lib.games.length && <PanelSectionRow>No games available. Publish a game on your server.</PanelSectionRow>}
+      {lib.games.map(game => <Fragment key={game.id}>
+        <PanelSectionRow><ButtonItem layout="below" disabled={disabled} onClick={() => {
+          lastGame.set(libraryKey(lib.server), game.id);
+          select(game.id);
+          setConfirm(false);
+        }}>{game.name}</ButtonItem></PanelSectionRow>
+        {game.id === gid && <>
+          <PanelSectionRow>{game.name} · {game.version} · {game.update ? "Update available" : game.installed ? "Installed" : "Available"}</PanelSectionRow>
+          <PanelSectionRow><div style={{overflowWrap:"anywhere"}}>{game.installed ? "Installed in" : "Install location"}<br/>{game.path}</div></PanelSectionRow>
+          {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
+          {game.update && btn("Install update",()=>begin("update"),!lib.online)}
+          {game.installed && (game.pending || !game.appid ?
+            btn("Repair Steam shortcut and artwork",async()=>{await register(gid);await refresh();}) :
+            btn("Open in Steam",async()=>{
+              if (!await owned(game.appid!,gid)) {await register(gid);await refresh();return;}
+              Navigation.Navigate(`/library/app/${game.appid}`); Navigation.CloseSideMenus();
+            }))}
+          {game.installed && !game.pending && !!game.appid && btn("Refresh Steam artwork and shortcut",async()=>{await register(gid);await refresh();})}
+          {game.installed && !confirm && btn("Uninstall game",async()=>setConfirm(true),!lib.online)}
+          {confirm && <>
+            <PanelSectionRow>Remove {game.name} from this device? Configured saves sync first. New or changed game files are kept beside the installation.</PanelSectionRow>
+            {btn("Confirm uninstall",()=>begin("uninstall"),!lib.online)}
+            {btn("Cancel",async()=>setConfirm(false))}
+          </>}
         </>}
-      </>}
+      </Fragment>)}
       {lib.removals.map(item=><div key={item.id}>{btn(`Finish removing ${item.name}`,async()=>{await remove(item);await refresh();})}</div>)}
     </PanelSection>}
   </>;

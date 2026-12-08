@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 import requests
 from filelock import Timeout
 from PIL import Image
-from PySide6.QtCore import QObject, QRect, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices,
     QColor,
@@ -508,7 +508,11 @@ class Library(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
     def populate(self, *_):
+        config = settings()
+        preferences = QSettings("Home Arcade", "Desktop")
         previous = self.selected()
+        if not previous and preferences.value("library/server") == config["server"] and preferences.value("library/account") == config.get("account", ""):
+            previous = preferences.value("library/game")
         self.list.clear()
         current = 0
         for gid, g in sorted(
@@ -685,6 +689,13 @@ class Library(QWidget):
             self.show_status("Wait for the current operation to finish before closing.")
             event.ignore()
         else:
+            gid = self.selected()
+            if gid:
+                preferences = QSettings("Home Arcade", "Desktop")
+                config = settings()
+                preferences.setValue("library/server", config["server"])
+                preferences.setValue("library/account", config.get("account", ""))
+                preferences.setValue("library/game", gid)
             event.accept()
 
 
