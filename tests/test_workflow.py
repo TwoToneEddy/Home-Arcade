@@ -145,6 +145,41 @@ class LibraryWorkflow(unittest.TestCase):
             self.install(full=True)
         self.assertEqual((self.dest / "Game.exe").read_bytes(), b"second version")
 
+    def test_install_duplicate_content_and_copy_fallback(self):
+        import errno
+        import os
+
+        data = (self.source / "Game.exe").read_bytes()
+        (self.source / "Twin.dat").write_bytes(data)
+        self.assertEqual(self.admin.post("/edit/" + self.gid, data=self.form).status_code, 302)
+        link = os.link
+        copied = []
+
+        def link_or_cross_device(part, destination):
+            if destination.name == "sound.dat":
+                copied.append(destination.name)
+                raise OSError(errno.EXDEV, "Different filesystems")
+            return link(part, destination)
+
+        with patch("homearcade.client.os.link", link_or_cross_device):
+            self.install()
+        self.assertEqual(copied, ["sound.dat"])
+        (self.dest / "Twin.dat").write_bytes(b"changed")
+        self.assertEqual((self.dest / "Game.exe").read_bytes(), data)
+        self.assertEqual((self.dest / "sound.dat").read_bytes(), b"sound")
+
+    def test_corrupt_partial_install_retries_cleanly(self):
+        cache = self.state / "download"
+        cache.mkdir()
+        part = cache / (digest(self.source / "Game.exe") + ".part")
+        part.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "Integrity"):
+            self.install()
+        self.assertFalse(part.exists())
+        self.assertFalse(self.dest.exists())
+        self.install()
+        self.assertEqual((self.dest / "Game.exe").read_bytes(), b"sample executable")
+
     def test_download_progress_during_resumed_patch(self):
         self.install()
         source = self.source / "Game.exe"

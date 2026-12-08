@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -69,11 +70,12 @@ class Client:
     def __init__(self):
         self.config = settings()
 
-    def api(self, method, path, **kwargs):
+    def api(self, method, path, *, session=None, **kwargs):
         url = self.config["server"].rstrip("/")
         if not url:
             url = self.config["server"] = discover()
-        response = requests.request(
+        send = session.request if session is not None else requests.request
+        response = send(
             method,
             url + path,
             headers={
@@ -120,32 +122,42 @@ class Client:
                 shutil.rmtree(p)
         journal.unlink()
 
-    def download(self, gid, name, size, sha, cache, progress=None):
+    def download(self, gid, name, size, sha, cache, progress=None, *, session=None):
         part = cache / (sha + ".part")
         start = part.stat().st_size if part.exists() else 0
         if start > size:
             part.unlink()
             start = 0
+        checksum = hashlib.sha256()
+        received = 0
         if start < size or not part.exists():
             headers = {"Range": f"bytes={start}-"} if start else {}
             with self.api(
-                "GET", f"/api/{gid}/files/{quote(name)}", headers=headers, stream=True
+                "GET", f"/api/{gid}/files/{quote(name)}", headers=headers, stream=True, session=session
             ) as r:
                 append = start and r.status_code == 206
                 if append and not r.headers.get("Content-Range", "").startswith(
                     f"bytes {start}-"
                 ):
                     raise ValueError("Server returned an unexpected download range")
-                received = start if append else 0
+                if append:
+                    with part.open("rb") as prefix:
+                        for block in iter(lambda: prefix.read(1024**2), b""):
+                            checksum.update(block)
+                    received = start
                 if progress:
                     progress(received)
                 with part.open("ab" if append else "wb") as f:
                     for block in r.iter_content(1024**2):
                         f.write(block)
+                        checksum.update(block)
                         received += len(block)
                         if progress:
                             progress(min(received, size))
-        if part.stat().st_size != size or digest(part) != sha:
+            valid = received == size and checksum.hexdigest() == sha
+        else:
+            valid = digest(part) == sha
+        if not valid:
             part.unlink()
             raise ValueError(
                 f"Integrity check failed for {name}. Verify the source and publish again."
@@ -212,7 +224,7 @@ class Client:
                         (dest / name).is_relative_to(d) for d in protected
                     ):
                         continue
-                    if not full and path.is_file() and digest(path) == sha:
+                    if not full and path.is_file() and path.stat().st_size == size and digest(path) == sha:
                         continue
                     downloads.append((name, path, size, sha))
 
@@ -229,16 +241,32 @@ class Client:
                             last_percent = percent
 
                 update_progress(0)
-                for index, (name, path, size, sha) in enumerate(downloads, 1):
-                    report(f"{index}/{len(downloads)}  {name}")
-                    part = self.download(gid, name, size, sha, cache, update_progress)
-                    update_progress(size)
-                    completed += size
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(part, path)
+                linked = set()
+                with requests.Session() as session:
+                    for index, (name, path, size, sha) in enumerate(downloads, 1):
+                        report(f"{index}/{len(downloads)}  {name}")
+                        part = self.download(gid, name, size, sha, cache, update_progress, session=session)
+                        update_progress(size)
+                        completed += size
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        # Keep the verified cache for retries. Never link two game files
+                        # together: games and prerequisite installers may modify either.
+                        if sha not in linked and not path.exists():
+                            try:
+                                os.link(part, path)
+                            except OSError:
+                                pass  # Different drive or filesystem without hard links.
+                            else:
+                                linked.add(sha)
+                                continue
+                        shutil.copyfile(part, path)
                 if progress and total:
                     progress(-1)
                 report("Finishing installation…")
+                # Detach cache names before the staged files become writable by
+                # games or installers, including if the process dies after commit.
+                for sha in linked:
+                    (cache / (sha + ".part")).unlink()
                 if dest.exists():
                     dest.replace(backup)
                 stage.replace(dest)
