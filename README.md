@@ -98,6 +98,8 @@ For a foreground server or multiple library roots, use the following command wit
 
 Choose **Add game → Browse server files**, open the game's folder and select its launch executable. Home Arcade fills in both paths. If the executable lives in a subfolder such as `bin/`, select **Use this game folder** at the installation root first, then navigate to the executable. Longshot and Lantern Engine entries only need the folder. You can also enter paths manually.
 
+For a new game, selecting an archive, folder or executable searches Steam using the filename. A unique matching title fills in the game details and artwork. If several releases look plausible, choose one from the list. Use **View on SteamGridDB** to review an automatic match or **Change match** to search again.
+
 Under **Find a game**, paste a SteamDB, SteamGridDB or Steam store game link to import its available original artwork automatically. For a title search, choose a result to import it. **Find on SteamGridDB ↗** opens the website's search. The editor fills in the Steam title and description and previews the available original cover, hero, logo and icon. This uses public Steam metadata and SteamGridDB's Steam links without an API key. Games without a matching Steam release can use a manually entered title and custom images.
 
 Imported artwork is stored in the server data volume and included in the client download. Individual **Override artwork (optional)** override the corresponding imported images. Missing slots use generated title artwork. You can also open an existing entry, select its Steam release and publish to offer clients an update.
@@ -176,11 +178,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.17` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.18` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.17
-git push origin v0.1.17
+git tag v0.1.18
+git push origin v0.1.18
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

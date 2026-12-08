@@ -133,7 +133,7 @@ async function browse(path) {
           if (fields.archive?.value) clearArchive();
           fields.folder.value = base;
           fields.exe.value = full.slice(base.length + 1);
-          suggestTitle(base);
+          suggestTitle(base, fields.exe.value);
           dialog.close();
         }));
       }
@@ -143,11 +143,41 @@ async function browse(path) {
     if (requestId === browseRequest) fileStatus.textContent = 'Cannot read this folder. Check its permissions or go up one folder.';
   }
 }
-function suggestTitle(path) {
-  const title = path.split('/').pop();
-  if (!fields.name.value) fields.name.value = title;
-  if (!lookup.value) lookup.value = title;
+function cleanTitle(filename) {
+  return filename.replace(/\.exe$/i, '')
+    .replace(/[-_.\s]+(?:steamrip(?:\.com)?|fitgirl(?:[ -]repacks)?|gog|tenoke)\b.*$/i, '')
+    .replace(/[-_.\s(\[]+(?:v\d+\.\d+|build[-_.\s]*\d+|win(?:32|64)(?:-shipping)?|x(?:86|64))\b.*$/i, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[._-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function titleKey(title) {
+  return title.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+let automatic = Boolean(fields.archive);
+let suggestedTerms = '';
+function resetSuggestion() {
+  if (!automatic) return;
+  ++lookupRequest;
+  suggestedTerms = '';
+  fields.selection.value = fields.description.value = fields.name.value = lookup.value = '';
+  clearArt.hidden = true;
+  matches.replaceChildren();
+  preview.textContent = 'Select a game to import its original Steam artwork.';
+  publish.disabled = false;
   updateGridLink();
+}
+function suggestTitle(path, exe = '') {
+  if (!automatic) return;
+  const folders = path.split(/[\\/]/).reverse();
+  const programParts = exe.split(/[\\/]/).reverse();
+  const terms = [...new Set([folders[0], ...programParts, ...folders.slice(1)].map(cleanTitle))]
+    .filter(term => term.length >= 2 && titleKey(term) && !/^(?:game|games|bin(?:aries)?|win(?:32|64)|launcher|setup|download[s]?|archive|release|shipping|x64|x86)$/i.test(term)).slice(0, 2);
+  if (suggestedTerms === JSON.stringify(terms)) return;
+  resetSuggestion();
+  suggestedTerms = JSON.stringify(terms);
+  if (!terms.length) return;
+  fields.name.value = lookup.value = terms[0];
+  updateGridLink();
+  searchGames(terms);
 }
 document.querySelector('#browse').onclick = () => {
   browsingArchives = false;
@@ -165,7 +195,10 @@ chooseFolder.onclick = () => {
   if (runtime.value === 'windows') fileStatus.textContent = 'Game folder selected. Choose the executable here or in a subfolder.';
   else dialog.close();
 };
-fields.root.onchange = () => { fields.folder.value = ''; fields.exe.value = ''; };
+fields.root.onchange = () => { fields.folder.value = ''; fields.exe.value = ''; resetSuggestion(); };
+for (const input of [fields.folder, fields.exe]) {
+  input.addEventListener('change', () => suggestTitle(fields.folder.value, fields.exe.value));
+}
 const matches = document.querySelector('#matches');
 const preview = document.querySelector('#art-preview');
 const clearArt = document.querySelector('#clear-art');
@@ -180,22 +213,34 @@ function updateGridLink() {
     ? 'https://www.steamgriddb.com/search/grids?term=' + encodeURIComponent(term)
     : 'https://www.steamgriddb.com/';
 }
-lookup.addEventListener('input', event => {
+function takeManualControl() {
+  automatic = false;
   ++lookupRequest;
   publish.disabled = false;
+}
+for (const input of [fields.name, fields.description]) {
+  input.addEventListener('input', () => {
+    if (automatic) {
+      takeManualControl();
+      matches.replaceChildren();
+    }
+  });
+}
+lookup.addEventListener('input', event => {
+  takeManualControl();
   matches.replaceChildren();
   updateGridLink();
   if (event.inputType === 'insertFromPaste' && isGameLink()) searchGames();
 });
 clearArt.onclick = () => {
-  ++lookupRequest;
-  publish.disabled = false;
+  takeManualControl();
   fields.selection.value = '';
   preview.textContent = 'Select a search result to import the original Steam artwork.';
   matches.replaceChildren();
   clearArt.hidden = true;
 };
-async function selectGame(item) {
+async function selectGame(item, inferred = false) {
+  if (!inferred) automatic = false;
   const id = ++lookupRequest;
   publish.disabled = true;
   matches.textContent = 'Fetching original Steam artwork…';
@@ -215,28 +260,56 @@ async function selectGame(item) {
       image.alt = image.title = slot;
       preview.append(image);
     }
+    const grid = element('a', 'View on SteamGridDB ↗');
+    grid.href = 'https://www.steamgriddb.com/steam/' + game.id;
+    grid.target = '_blank';
+    grid.rel = 'noopener';
+    preview.append(grid);
     clearArt.hidden = false;
     matches.textContent = slots.length
       ? game.name + ' · Imported ' + slots.map(([slot]) => slot).join(', ') + '.'
       : game.name + ' · No original assets were available. Publish to use generated title artwork.';
+    if (inferred) {
+      matches.replaceChildren(element('p', 'Matched from filename · ' + game.name),
+        addButton('Change match', () => {
+          clearArt.click();
+          lookup.value = game.name;
+          updateGridLink();
+          lookup.focus();
+          lookup.select();
+          searchGames();
+        }));
+    }
   } catch (error) {
     if (id === lookupRequest) matches.textContent = error.message || 'Lookup failed. Try again.';
   } finally {
     if (id === lookupRequest) publish.disabled = false;
   }
 }
-async function searchGames() {
+async function searchGames(terms) {
+  if (!terms) automatic = false;
   const id = ++lookupRequest;
-  const direct = isGameLink();
-  publish.disabled = direct;
-  matches.textContent = direct ? 'Looking up game link…' : 'Searching…';
+  const direct = !terms && isGameLink();
+  publish.disabled = Boolean(terms || direct);
+  matches.textContent = terms ? 'Matching game filename…' : direct ? 'Looking up game link…' : 'Searching…';
   try {
-    const response = await fetch('/editor/search?' + new URLSearchParams({q: lookup.value}));
-    const items = await response.json();
-    if (!response.ok) throw new Error(items.error);
-    if (id !== lookupRequest) return;
+    const items = [];
+    for (const q of terms || [lookup.value]) {
+      const response = await fetch('/editor/search?' + new URLSearchParams({q}));
+      const results = await response.json();
+      if (!response.ok) throw new Error(results.error);
+      if (id !== lookupRequest) return;
+      if (direct && results.length === 1) return selectGame(results[0]);
+      if (terms) {
+        const exact = results.filter(item => titleKey(item.name) === titleKey(q));
+        if (exact.length === 1) return selectGame(exact[0], true);
+      }
+      for (const result of results) {
+        if (!items.some(item => item.id === result.id)) items.push(result);
+      }
+    }
     matches.replaceChildren();
-    if (direct && items.length === 1) return selectGame(items[0]);
+    if (terms && items.length) matches.append(element('p', 'Choose the matching Steam release.'));
     for (const item of items) matches.append(addButton(item.name + ' · ' + item.id, () => selectGame(item)));
     if (!items.length) matches.textContent = 'No Steam releases found. Try another title or enter the details below.';
   } catch (error) {
@@ -245,7 +318,7 @@ async function searchGames() {
     if (id === lookupRequest) publish.disabled = false;
   }
 }
-document.querySelector('#search').onclick = searchGames;
+document.querySelector('#search').onclick = () => searchGames();
 lookup.addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); searchGames(); }
 });
@@ -298,6 +371,7 @@ function trackImport(ticket) {
 }
 
 function clearArchive() {
+  resetSuggestion();
   deleteSource.hidden = true;
   fields.delete_source.checked = false;
   fields.delete_source.disabled = true;
@@ -329,12 +403,13 @@ async function loadArchive(filename, getSource) {
     document.querySelector('#delete-hint').hidden = data.can_delete;
     const folder = filename.replace(/\.(rar|zip|tar(?:\.(?:gz|bz2|xz))?|tgz|tbz2|txz)$/i, '');
     fields.folder.value = folder;
-    suggestTitle(folder);
+
     const programs = data.executables;
     archiveExe.replaceChildren(new Option('Choose an executable', ''));
     for (const path of programs) archiveExe.add(new Option(path, path));
     const candidates = programs.filter(path => !/(?:^|\/)(?:_commonredist|redist)(?:\/|$)|(?:crashhandler|unins\d*|setup)\w*\.exe$/i.test(path));
     fields.exe.value = archiveExe.value = candidates.length === 1 ? candidates[0] : '';
+    suggestTitle(folder, fields.exe.value);
     archivePrograms.hidden = !programs.length || runtime.value !== 'windows';
     clearArchiveButton.hidden = false;
     archiveStatus.textContent = filename + ' · Ready to extract on publish.';
@@ -353,7 +428,10 @@ if (archiveBrowse) {
     dialog.showModal();
     browse('');
   };
-  archiveExe.onchange = () => { fields.exe.value = archiveExe.value; };
+  archiveExe.onchange = () => {
+    fields.exe.value = archiveExe.value;
+    suggestTitle(fields.folder.value, fields.exe.value);
+  };
   clearArchiveButton.onclick = clearArchive;
   uploadInput.onchange = () => {
     const file = uploadInput.files[0];
