@@ -37,6 +37,7 @@ def catalog(c):
             "name": g["name"],
             "version": g["version"],
             "revision": g["revision"],
+            "hasCover": bool(g.get("art", {}).get("cover") or g.get("art", {}).get("banner")),
             "installed": False,
             "path": str(c.install_path(g["id"])),
         }

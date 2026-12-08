@@ -74,6 +74,22 @@ class LibraryWorkflow(unittest.TestCase):
     def install(self, full=False):
         self.c.install(self.gid, full, report=lambda msg: None)
 
+    def test_decky_cover_thumbnail(self):
+        from PIL import Image
+        from homearcade.decky import catalog
+
+        self.assertFalse(catalog(self.c)["games"][0]["hasCover"])
+        Image.new("RGB", (600, 900), "navy").save(self.source / "box.png")
+        response = self.admin.post(f"/edit/{self.gid}", data=dict(self.form, cover="box.png"))
+        self.assertEqual(response.status_code, 302)
+        game, = catalog(self.c)["games"]
+        self.assertTrue(game["hasCover"])
+        response = self.admin.get(f"/artwork/{game['id']}?size=thumb&v={game['revision']}")
+        self.assertEqual(response.mimetype, "image/webp")
+        with Image.open(io.BytesIO(response.data)) as image:
+            self.assertEqual(image.size, (120, 180))
+        response.close()
+
     def test_export_published_catalog(self):
         response = self.admin.get("/settings/catalog.json")
         self.assertEqual(response.mimetype, "application/json")

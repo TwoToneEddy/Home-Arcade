@@ -403,7 +403,7 @@ def create_app(roots, state, token, imports=None):
             abort(404)
         try:
             with Image.open(game_file(g, name)) as im:
-                im.thumbnail((600, 800))
+                im.thumbnail((128, 180) if request.args.get("size") == "thumb" else (600, 800))
                 data = io.BytesIO()
                 im.convert("RGB").save(data, format="WEBP", quality=82)
         except (ValueError, OSError):

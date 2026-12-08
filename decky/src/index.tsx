@@ -1,8 +1,8 @@
-import { callable, definePlugin } from "@decky/api";
+import { callable, definePlugin, getExternalResourceURL } from "@decky/api";
 import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 
-type Game = {path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
+type Game = {revision: string; hasCover?: boolean; path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
 type Library = {pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
@@ -125,6 +125,25 @@ function libraryKey(server: string) {
   return JSON.stringify([account(), server]);
 }
 
+function GameRow({game, server, online, selected}: {game: Game; server: string; online: boolean; selected: boolean}) {
+  const source = online && game.hasCover
+    ? server.replace(/\/$/, "") + "/artwork/" + encodeURIComponent(game.id) + "?size=thumb&v=" + encodeURIComponent(game.revision)
+    : "";
+  const [failed, setFailed] = useState("");
+  const initials = game.name.trim().split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("");
+  const hue = Array.from(game.name).reduce((sum, c) => sum + c.charCodeAt(0), 0) % 360;
+  return <span className="ha-library-row" data-selected={selected}>
+    <span aria-hidden="true" className="ha-library-cover" style={{background: `linear-gradient(145deg,hsl(${hue},38%,34%),hsl(${hue},32%,16%))`}}>
+      {initials}
+      {source && failed !== source && <img src={getExternalResourceURL(source)} alt="" loading="lazy" onError={() => setFailed(source)} />}
+    </span>
+    <span className="ha-library-copy">
+      <strong>{game.name}</strong>
+      <small>{game.update ? "Update available" : game.installed ? "Installed" : "Available"} · v{game.version}</small>
+    </span>
+  </span>;
+}
+
 function Panel() {
   const [lib,setLib] = useState<Library>();
   const [gid,select] = useState("");
@@ -228,6 +247,16 @@ function Panel() {
     <PanelSectionRow><ButtonItem layout="below" disabled={disabled || unavailable} onClick={()=>void act(fn)}>{title}</ButtonItem></PanelSectionRow>;
   const begin=async (op:string) => {setConfirm(false);setJob(await start(op,gid,account()));};
   return <>
+    <style>{`
+      .ha-library-row {display:flex;align-items:center;gap:12px;text-align:left;width:100%;box-sizing:border-box;padding:2px 0}
+      .ha-library-cover {position:relative;display:grid;place-items:center;flex:0 0 46px;height:64px;overflow:hidden;border-radius:4px;color:#f5efe0;font-size:17px;font-weight:700;box-shadow:0 2px 5px #0005}
+      .ha-library-row[data-selected="true"] .ha-library-cover {outline:2px solid #efbb78;outline-offset:2px}
+      .ha-library-cover img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+      .ha-library-copy {display:flex;flex:1;min-width:0;flex-direction:column;gap:4px;white-space:normal;overflow-wrap:anywhere}
+      .ha-library-copy strong {font-size:15px;line-height:1.2}
+      .ha-library-copy small,.ha-library-path small {font-size:12px;line-height:1.3;opacity:.8}
+      .ha-library-path {margin:4px 0;border-left:2px solid #efbb78;padding:2px 10px;font-size:13px;overflow-wrap:anywhere}
+    `}</style>
     <PanelSection title="Home Arcade">
       {job && <PanelSectionRow>{job.action} · {job.message}</PanelSectionRow>}
       {job?.state === "working" && job.percent !== undefined && job.percent >= 0 &&
@@ -266,10 +295,9 @@ function Panel() {
           lastGame.set(libraryKey(lib.server), game.id);
           select(game.id);
           setConfirm(false);
-        }}>{game.name}</ButtonItem></PanelSectionRow>
+        }}><GameRow game={game} server={lib.server} online={lib.online} selected={game.id === gid}/></ButtonItem></PanelSectionRow>
         {game.id === gid && <>
-          <PanelSectionRow>{game.name} · {game.version} · {game.update ? "Update available" : game.installed ? "Installed" : "Available"}</PanelSectionRow>
-          <PanelSectionRow><div style={{overflowWrap:"anywhere"}}>{game.installed ? "Installed in" : "Install location"}<br/>{game.path}</div></PanelSectionRow>
+          <PanelSectionRow><div className="ha-library-path"><small>{game.installed ? "Installed in" : "Install location"}</small><br/>{game.path}</div></PanelSectionRow>
           {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
           {game.update && btn("Install update",()=>begin("update"),!lib.online)}
           {game.installed && (game.pending || !game.appid ?

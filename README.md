@@ -171,18 +171,18 @@ On a Steam Deck or Bazzite x86-64 device with Decky Loader installed:
 2. Open **Home Arcade** in Quick Access. It automatically scans the LAN. Tap **Pair with** beside your server. On your phone or computer, open the Home Arcade server library page, match the displayed code and tap **Approve device**. The Deck connects automatically. Requests expire after three minutes. If discovery is blocked, **Enter address manually** uses the same approval flow. An already paired Deck skips setup.
 
    For updates, update the server first. In Home Arcade v0.1.9 or later, choose **Server settings → Save plugin ZIP**. In Decky settings, choose **Developer → Install Plugin from ZIP File** and select **Downloads/HomeArcade-Decky.zip**. You can install over the existing plugin. For older plugins, use step 1 once. Servers older than v0.1.9 serve the ZIP at `/clients/decky/download`.
-3. Select a title directly in the **Game library** section. Its install location and **Install game** button appear underneath. Reopening Quick Access restores your selection. Choose **Install game** to start the download. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
+3. Browse the cover thumbnails in **Game library** and select a title. Games without artwork show their initials. Its install location and **Install game** button appear underneath. Reopening Quick Access restores your selection. Choose **Install game** to start the download. You can close Quick Access during the download. Reopen the panel to see progress and finish registering the shortcut. **Open in Steam** takes you to its game page, where **Play** runs the save-aware launcher.
 4. Use **Refresh library** for new versions, **Install update** to patch, or **Uninstall game** to remove a local copy after syncing saves. Steam stays open during plugin operations. Use **Repair Steam shortcut and artwork** for an existing launcher shortcut or an interrupted installation. Decky applies artwork to the live Steam library. **Refresh Steam artwork and shortcut** reapplies it later without downloading game files.
 
 The panel shows the full install location for the selected game. It defaults to `~/Games/<game-id>/`, typically `/home/deck/Games/<game-id>/` on Steam Deck. The shortcut appears under the game’s title in **Library → Non-Steam** for the current Steam account. Its game selector also lists cached installs when the server is offline.
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.19` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.20` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.19
-git push origin v0.1.19
+git tag v0.1.20
+git push origin v0.1.20
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
