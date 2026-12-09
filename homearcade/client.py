@@ -42,6 +42,15 @@ def settings():
     )
 
 
+def unchanged(path, size, checksum, stamp):
+    info = path.stat()
+    if info.st_size != size:
+        return False
+    # The content was verified when this timestamp was recorded, so an untouched
+    # file needs no second read. Anything else is checked by content.
+    return info.st_mtime_ns == stamp or digest(path) == checksum
+
+
 def retain_uninstall_files(dest, local, save_dirs):
     # Rename on the same filesystem. Even if cleanup is interrupted, all
     # remaining files are recoverable and the original install path is free.
@@ -49,13 +58,14 @@ def retain_uninstall_files(dest, local, save_dirs):
     retained = recovery / "files"
     dest.rename(retained)
     parents = set()
+    stamps = local.get("mtimes", {})
     for name, (size, checksum) in local.get("files", {}).items():
         path = retained / name
         if not path.is_relative_to(retained) or path.resolve() != path:
             continue
         if any((dest / name).is_relative_to(directory) for directory in save_dirs):
             continue
-        if path.is_file() and path.stat().st_size == size and digest(path) == checksum:
+        if path.is_file() and unchanged(path, size, checksum, stamps.get(name)):
             path.unlink()
             parents.update(path.relative_to(retained).parents)
     # Only remove empty directories. Files created by the game, including
@@ -340,6 +350,7 @@ class Client:
                         path.unlink()
                 report("Checking game files…")
                 downloads = []
+                verified = []
                 for name, (size, sha) in files.items():
                     if type(size) is not int or size < 0 or not re.fullmatch(r"[a-f0-9]{64}", sha):
                         raise ValueError(f"Invalid manifest entry: {name}")
@@ -348,6 +359,7 @@ class Client:
                         (dest / name).is_relative_to(d) for d in protected
                     ):
                         continue
+                    verified.append((name, path))
                     if not full and path.is_file() and path.stat().st_size == size and digest(path) == sha:
                         continue
                     downloads.append((name, path, size, sha))
@@ -355,6 +367,8 @@ class Client:
                 batch_revision = game["revision"] if manifest.get("small_file_tar") else None
                 self.transfer_files(gid, downloads, cache, report, progress, batch_revision)
                 report("Finishing installation…")
+                # Record these before a runtime or prerequisite can alter files.
+                mtimes = {name: path.stat().st_mtime_ns for name, path in verified}
                 if dest.exists():
                     dest.replace(backup)
                 stage.replace(dest)
@@ -367,7 +381,7 @@ class Client:
                     )
                     if code not in (0, 3010):
                         raise RuntimeError(f"Prerequisite exited with code {code}")
-                record = dict(**tx, game=game, files=files)
+                record = dict(**tx, game=game, files=files, mtimes=mtimes)
                 if live_steam:
                     record["steam_pending"] = True
                     if old.get("steam_id"):

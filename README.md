@@ -163,6 +163,8 @@ Clients reuse up to eight HTTP connections during installation. With a compatibl
 
 Windows, Bazzite and Decky show download progress as a percentage of the game file bytes needed for the install or update. On Decky, reopen the sidebar during a download to see its current progress.
 
+In the Windows and Bazzite desktop app, you can queue more games while one is installing. Select a game and choose **Add to queue** or **Queue update**. Queued games install in order, and a failed install doesn't stop the rest. **Remove from queue** takes a waiting game out. Keep Home Arcade open and Steam closed until the queue finishes.
+
 Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
 
 ## Install in Gaming Mode with Decky Loader
@@ -202,7 +204,7 @@ The client maps these names to Windows user folders or their counterparts under 
 
 The launcher syncs before starting and after exiting. Offline changes are queued on disk. After an offline exit a background worker retries every 30 seconds. Opening the client, refreshing or launching again also retries. If another client advanced the server revision, the server retains the upload as a conflict copy and the client fetches the current save. Open the game's **Save history** and choose **Restore** to make an earlier copy current. Clients receive the restored copy on their next sync.
 
-Uninstall syncs configured saves before removing the Steam shortcut. If the server cannot complete the sync, the uninstall stops. Windows user-profile folders and the Home Arcade Proton prefix on Linux stay on the device. Inside the game installation, Home Arcade removes files matching the published checksums and keeps configured save directories, changed files and newly created files in a sibling folder named `<game-id>.uninstalled-<suffix>/files/`. Each uninstall gets its own folder. For an unrecognized save location, copy the retained file back to its original relative path with the game closed.
+Uninstall syncs configured saves before removing the Steam shortcut. If the server cannot complete the sync, the uninstall stops. Windows user-profile folders and the Home Arcade Proton prefix on Linux stay on the device. Inside the game installation, Home Arcade removes unchanged game files and keeps configured save directories, changed files and newly created files in a sibling folder named `<game-id>.uninstalled-<suffix>/files/`. Each uninstall gets its own folder. For an unrecognized save location, copy the retained file back to its original relative path with the game closed.
 
 On the first sync after a reinstall, a surviving local save is uploaded before the current server snapshot is applied. If the server already has a revision, the local upload is kept in **Save history** as a conflict copy. Select **Restore** there to make that version current.
 

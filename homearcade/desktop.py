@@ -333,7 +333,8 @@ class Pair(QDialog):
         self.task(connect, "Checking your connection…")
 
 
-def load_library(report):
+def load_library(report, sync=None):
+    """Load the catalog and sync saves for the given game IDs, or all if None."""
     c = Client()
     cache = HOME / "catalog.json"
     online = False
@@ -348,7 +349,7 @@ def load_library(report):
     installed = {}
     for file in (HOME / "games").glob("*/installed.json"):
         installed[file.parent.name] = read_json(file)
-        if online:
+        if online and (sync is None or file.parent.name in sync):
             try:
                 c.sync(file.parent.name)
             except Timeout:
@@ -390,6 +391,9 @@ class Library(QWidget):
         self.images = {}
         self.online = False
         self.busy = False
+        self.installing = None
+        self.queue = []
+        self.failures = []
         self.events = Events(self)
         self.events.success.connect(self.loaded)
         self.events.failed.connect(self.failed)
@@ -503,6 +507,21 @@ class Library(QWidget):
             return "Update available"
         return "Installed"
 
+    def card_text(self, gid):
+        if gid == self.installing:
+            return "Installing…"
+        if gid in self.queue:
+            return f"Queued · {self.queue.index(gid) + 1} of {len(self.queue)}"
+        return self.state_text(gid)
+
+    def refresh_cards(self):
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            gid = item.data(Qt.ItemDataRole.UserRole)
+            text = self.card_text(gid)
+            item.setData(Qt.ItemDataRole.UserRole + 1, text)
+            item.setToolTip(self.games[gid]["name"] + " · " + text)
+
     def selected(self):
         item = self.list.currentItem()
         return item.data(Qt.ItemDataRole.UserRole) if item else None
@@ -527,12 +546,12 @@ class Library(QWidget):
                 continue
             item = QListWidgetItem(g["name"])
             item.setData(Qt.ItemDataRole.UserRole, gid)
-            item.setData(Qt.ItemDataRole.UserRole + 1, state)
+            item.setData(Qt.ItemDataRole.UserRole + 1, self.card_text(gid))
             item.setData(
                 Qt.ItemDataRole.DecorationRole,
                 QPixmap(str(self.images[gid])) if gid in self.images else QPixmap(),
             )
-            item.setToolTip(g["name"] + " · " + state)
+            item.setToolTip(g["name"] + " · " + self.card_text(gid))
             if gid == previous:
                 current = self.list.count()
             self.list.addItem(item)
@@ -601,16 +620,61 @@ class Library(QWidget):
         if gid in self.installed and not self.online:
             self.action.setText("Play game")
         self.more.setVisible(bool(gid and gid in self.installed))
-        self.action.setEnabled(
-            not self.busy and (not gid or self.online or gid in self.installed)
-        )
+        enabled = not self.busy and (not gid or self.online or gid in self.installed)
+        if self.busy and gid:
+            if gid == self.installing:
+                self.action.setText("Installing…")
+            elif gid in self.queue:
+                self.action.setText("Remove from queue")
+                enabled = True
+            elif self.can_queue(gid):
+                self.action.setText(
+                    "Queue update" if gid in self.installed else "Add to queue"
+                )
+                enabled = True
+        self.action.setEnabled(enabled)
         self.more.setEnabled(not self.busy)
         self.settings_button.setEnabled(not self.busy)
         self.refresh.setEnabled(not self.busy and paired)
 
+    def can_queue(self, gid):
+        return (
+            self.online
+            and gid != self.installing
+            and self.state_text(gid) != "Installed"
+        )
+
+    def toggle_queue(self, gid):
+        if gid in self.queue:
+            self.queue.remove(gid)
+        elif self.can_queue(gid):
+            self.queue.append(gid)
+        self.refresh_cards()
+        self.detail()
+
+    def finish(self, message):
+        """End the current job, then start the next queued install, if any."""
+        self.download_bar.hide()
+        self.busy = False
+        self.installing = None
+        while self.queue:
+            gid = self.queue.pop(0)
+            if gid in self.games and self.state_text(gid) != "Installed":
+                self.install(gid)
+                return
+        if self.failures:
+            message = "\n".join([*self.failures, *([message] if message else [])])
+            self.failures = []
+        self.refresh_cards()
+        self.detail()
+        self.show_status(message)
+
     def primary(self):
         gid = self.selected()
-        if not gid:
+        if self.busy:
+            if gid:
+                self.toggle_queue(gid)
+        elif not gid:
             if self.online and settings()["server"]:
                 QDesktopServices.openUrl(QUrl(settings()["server"]))
             else:
@@ -643,22 +707,40 @@ class Library(QWidget):
         threading.Thread(target=run, daemon=False).start()
 
     def loaded(self, result):
-        self.download_bar.hide()
         self.games, self.installed, self.images, self.online, notice = result
-        self.busy = False
         self.populate()
-        self.show_status(notice)
+        self.finish(notice)
 
     def failed(self, msg):
-        self.download_bar.hide()
-        self.busy = False
-        self.detail()
-        self.show_status(msg)
+        if self.installing:
+            # Keep the reason visible after later queued installs finish.
+            name = self.games[self.installing]["name"]
+            self.failures.append(f"{name} · {msg}")
+            msg = ""
+        self.finish(msg)
+
+    def install(self, gid, full=False):
+        name = self.games[gid]["name"]
+
+        def run(report):
+            Client().install(
+                gid,
+                full,
+                lambda text: report(f"{name}: {text}"),
+                progress=self.events.download_percent.emit,
+            )
+            return load_library(report, {gid})
+
+        self.installing = gid
+        self.job(run, f"Installing {name}…")
+        self.refresh_cards()
 
     def act(self, action):
         gid = self.selected()
-        if not gid:
+        if not gid or self.busy:
             return
+        if action in ("Install", "Full download"):
+            return self.install(gid, action == "Full download")
         if (
             action == "Uninstall"
             and QMessageBox.question(
@@ -676,11 +758,9 @@ class Library(QWidget):
                 c.play(gid)
             elif action == "Repair Steam shortcut":
                 c.repair_shortcut(gid)
-            elif action == "Uninstall":
-                c.uninstall(gid)
             else:
-                c.install(gid, action == "Full download", report, progress=self.events.download_percent.emit)
-            return load_library(report)
+                c.uninstall(gid)
+            return load_library(report, {gid})
 
         self.job(run, action + "…")
 

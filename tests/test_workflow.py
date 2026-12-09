@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import tarfile
 import tempfile
 import threading
@@ -267,6 +268,33 @@ class LibraryWorkflow(unittest.TestCase):
         self.install()
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
+
+    def test_uninstall_only_hashes_files_changed_since_install(self):
+        self.install()
+        # Same size, so only the timestamp and checksum reveal the change.
+        (self.dest / "sound.dat").write_bytes(b"SOUND")
+        os.utime(self.dest / "sound.dat", ns=(1, 1))
+        hashed = []
+
+        def track(path):
+            hashed.append(path.name)
+            return digest(path)
+
+        with patch.object(client, "digest", side_effect=track):
+            self.c.uninstall(self.gid)
+        self.assertEqual(hashed, ["sound.dat"])
+        retained, = self.dest.parent.glob(self.gid + ".uninstalled-*/files")
+        self.assertEqual([p.name for p in retained.iterdir()], ["sound.dat"])
+
+    def test_uninstall_verifies_installs_without_timestamps(self):
+        self.install()
+        record = read_json(self.state / "installed.json")
+        del record["mtimes"]
+        client.write_json(self.state / "installed.json", record)
+        (self.dest / "sound.dat").write_bytes(b"SOUND")
+        self.c.uninstall(self.gid)
+        retained, = self.dest.parent.glob(self.gid + ".uninstalled-*/files")
+        self.assertEqual([p.name for p in retained.iterdir()], ["sound.dat"])
 
     def test_uninstall_retains_unrecognized_saves_and_reconciles_profile_on_reinstall(self):
         from homearcade.sync import directories
