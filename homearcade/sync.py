@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -8,7 +9,7 @@ from .runtimes import SAVE_RULES
 from .common import atomic, inside, read_json, relative, write_json
 
 
-def locations(game):
+def locations(game, install=None):
     if game["saves"]:
         return game["saves"]
     if game.get("runtime") in SAVE_RULES:
@@ -25,7 +26,29 @@ def locations(game):
             rules[-1] += "/Saved/SaveGames"
     except ValueError:
         pass
+    appid = str(game.get("steam_appid", ""))
+    if not appid and install and game.get("exe"):
+        for folder in (inside(install, game["exe"]).parent, install):
+            marker = folder / "steam_appid.txt"
+            if marker.is_file() and not marker.is_symlink():
+                with marker.open("rb") as f:
+                    value = f.read(32)
+                if len(value) < 32 and re.fullmatch(rb"[1-9][0-9]{0,9}", value.strip()):
+                    appid = value.strip().decode("ascii")
+                    break
+    if re.fullmatch(r"[1-9][0-9]{0,9}", appid):
+        rules.append(f"PUBLICDOCUMENTS/Steam/RUNE/{appid}/remote")
     return rules
+
+
+def proton_path(root, sub):
+    # Wine opens Windows paths case-insensitively on a case-sensitive host.
+    for part in relative(sub).split("/"):
+        path = root / part
+        if not path.exists() and root.is_dir():
+            path = next((p for p in root.iterdir() if p.name.casefold() == part.casefold()), path)
+        root = path
+    return root
 
 
 def anchors(state, install):
@@ -34,7 +57,12 @@ def anchors(state, install):
         if os.name == "nt"
         else state / "compatdata/pfx/drive_c/users/steamuser"
     )
+    if os.name == "nt":
+        public_docs = Path(os.environ.get("PUBLIC", user.parent / "Public")) / "Documents"
+    else:
+        public_docs = proton_path(user.parent, "Public/Documents")
     roots = {
+        "PUBLICDOCUMENTS": public_docs,
         "GAME": install,
         "DOCUMENTS": user / "Documents",
         "SAVEDGAMES": user / "Saved Games",
@@ -49,6 +77,13 @@ def anchors(state, install):
     if os.name == "nt":
         import winreg
 
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as folders:
+                value, _ = winreg.QueryValueEx(folders, "Common Documents")
+                roots["PUBLICDOCUMENTS"] = Path(os.path.expandvars(value))
+        except FileNotFoundError:
+            pass
         shell_folders = (
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
         )
@@ -71,10 +106,13 @@ def anchors(state, install):
 def directories(game, state, install):
     roots = anchors(state, install)
     result = {}
-    for rule in locations(game):
+    for rule in locations(game, install):
         anchor, sub = rule.split("/", 1)
         # Proton may link Documents to the host's Documents directory.
-        result[rule] = inside(roots[anchor].resolve(), sub)
+        root = roots[anchor].resolve()
+        if anchor == "PUBLICDOCUMENTS" and os.name != "nt":
+            sub = proton_path(root, sub).relative_to(root).as_posix()
+        result[rule] = inside(root, sub)
     return result
 
 

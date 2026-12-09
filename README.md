@@ -159,6 +159,8 @@ For Windows games on either desktop, the shortcut's **Target** is the installed 
 
 Exit Steam completely before installing, patching, repairing or uninstalling games with either desktop client. The Decky plugin applies shortcut and artwork changes while Steam is running.
 
+Clients reuse up to eight HTTP connections during installation. With a compatible server, groups of small files travel together in uncompressed TAR streams. Each file is verified against the published SHA-256 checksum, and partial large files resume individually.
+
 Windows, Bazzite and Decky show download progress as a percentage of the game file bytes needed for the install or update. On Decky, reopen the sidebar during a download to see its current progress.
 
 Use **Refresh** to see published updates. **Install update** transfers changed game files. **Manage → Download in full** downloads the published game files again while preserving existing files in configured save directories. Both approaches check hashes and can resume interrupted downloads. **Manage → Uninstall game** syncs saves before removing the game and shortcut.
@@ -189,7 +191,7 @@ For subsequent releases, commit the new `project.version` first and use the matc
 
 ## Saves and recovery
 
-Automatic detection checks `GAME/Saves`, `GAME/SaveGames`, `DOCUMENTS/My Games/<title>`, `SAVEDGAMES/<title>` and `LOCALAPPDATA/<title>/Saved/SaveGames`. For another layout, enter game-specific **directories** in the management UI, one per line. For example,
+Automatic detection checks `GAME/Saves`, `GAME/SaveGames`, `DOCUMENTS/My Games/<title>`, `SAVEDGAMES/<title>` and `LOCALAPPDATA/<title>/Saved/SaveGames`. For Windows games with a Steam app ID, it also checks `PUBLICDOCUMENTS/Steam/RUNE/<appid>/remote`. The client uses the published Steam match or a numeric `steam_appid.txt` beside the executable or in the game folder. Public Documents maps to the shared Windows folder or to the game’s own Proton prefix on Bazzite and Decky. Leave the save rules blank for automatic detection. For another layout, enter game-specific **directories** in the management UI, one per line. For example,
 
 ```text
 DOCUMENTS/My Games/Orbit/Profiles

@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import tarfile
 import time
 import uuid
 import zipfile
@@ -33,7 +34,7 @@ from PIL import Image
 from waitress import serve
 
 from . import archives, metadata, runtimes, updates
-from .common import advertise, digest, inside, relative
+from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, advertise, digest, inside, relative
 from .pairing import Pairing
 
 
@@ -504,6 +505,7 @@ def create_app(roots, state, token, imports=None):
                         "GAME",
                         "DOCUMENTS",
                         "SAVEDGAMES",
+                        "PUBLICDOCUMENTS",
                         "LOCALAPPDATA",
                         "APPDATA",
                     ):
@@ -590,7 +592,42 @@ def create_app(roots, state, token, imports=None):
         if not records:
             abort(404)
         r = records[0]
-        return jsonify(game=json.loads(r["data"]), files=json.loads(r["manifest"]))
+        return jsonify(game=json.loads(r["data"]), files=json.loads(r["manifest"]), small_file_tar=True)
+
+    @app.post("/api/<gid>/small-files")
+    def small_files(gid):
+        payload = request.get_json()
+        names = payload.get("names") if isinstance(payload, dict) else None
+        if not isinstance(names, list) or not 1 <= len(names) <= TAR_BATCH_FILES:
+            abort(400)
+        records = rows("SELECT data,manifest FROM games WHERE id=?", gid)
+        if not records:
+            abort(404)
+        g = json.loads(records[0]["data"])
+        if payload.get("revision") != g["revision"]:
+            abort(409)
+        manifest = json.loads(records[0]["manifest"])
+        entries = []
+        for name in names:
+            if not isinstance(name, str) or name not in manifest:
+                abort(400)
+            size = manifest[name][0]
+            if size > SMALL_FILE_LIMIT:
+                abort(400)
+            entries.append((name, size, game_file(g, name)))
+
+        def stream():
+            for name, size, path in entries:
+                with path.open("rb") as source:
+                    data = source.read(size + 1)
+                if len(data) != size:
+                    raise ValueError(f"Published file size changed: {name}")
+                member = tarfile.TarInfo(name)
+                member.size = size
+                yield member.tobuf() + data + bytes(-size % 512)
+            yield bytes(1024)
+
+        return Response(stream(), mimetype="application/x-tar")
 
     @app.get("/api/<gid>/files/<path:name>")
     def file(gid, name):

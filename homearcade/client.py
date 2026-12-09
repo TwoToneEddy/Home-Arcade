@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
+
 import argparse
 import hashlib
 import os
@@ -5,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -14,7 +18,7 @@ import requests
 from filelock import FileLock, Timeout
 
 from . import runtimes, steam
-from .common import digest, discover, inside, read_json, write_json
+from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, digest, discover, inside, read_json, write_json
 from .sync import directories, synchronize
 
 HOME = Path(os.getenv("HOMEARCADE_HOME", Path.home() / ".homearcade")).absolute()
@@ -164,6 +168,124 @@ class Client:
             )
         return part
 
+    def download_batch(self, gid, revision, hashes, groups, cache, session):
+        names = [groups[sha][0][0] for sha in hashes]
+        with self.api("POST", f"/api/{gid}/small-files", session=session, stream=True,
+                      json={"revision": revision, "names": names}) as response:
+            with tarfile.open(fileobj=response.raw, mode="r|") as archive:
+                for sha in hashes:
+                    name, _, size = groups[sha][0]
+                    member = archive.next()
+                    if not member or not member.isfile() or member.name != name or member.size != size:
+                        raise ValueError(f"Unexpected archive entry for {name}")
+                    with archive.extractfile(member) as source:
+                        data = source.read(size)
+                    if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+                        raise ValueError(f"Integrity check failed for {name}. Verify the source and publish again.")
+                    part = cache / (sha + ".part")
+                    part.write_bytes(data)
+                    yield sha, part
+
+    def transfer_files(self, gid, downloads, cache, report, progress, batch_revision):
+        if not downloads:
+            return
+        # Each checksum has a single cache writer, even for duplicate assets.
+        groups = {}
+        for name, path, size, sha in downloads:
+            groups.setdefault(sha, []).append((name, path, size))
+        small = []
+        work = []
+        for sha, items in groups.items():
+            if batch_revision and items[0][2] <= SMALL_FILE_LIMIT and not (cache / (sha + ".part")).exists():
+                small.append(sha)
+            else:
+                work.append([sha])
+        if len(small) >= 16:
+            work.extend(small[i:i + TAR_BATCH_FILES] for i in range(0, len(small), TAR_BATCH_FILES))
+        else:
+            work.extend([sha] for sha in small)
+        jobs = iter(work)
+        lock = Lock()
+        stopped = Event()
+        linked = set()
+        total = sum(item[2] for item in downloads)
+        completed = 0
+        count = 0
+        last_percent = 0
+        if progress and total:
+            progress(0)
+
+        def advance(delta):
+            nonlocal completed, last_percent
+            with lock:
+                completed += delta
+                percent = completed * 100 // total if total else 0
+                if progress and percent != last_percent:
+                    progress(percent)
+                    last_percent = percent
+
+        def stage(sha, part):
+            nonlocal count
+            for index, (name, path, size) in enumerate(groups[sha]):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if index == 0 and not path.exists():
+                    try:
+                        os.link(part, path)
+                    except OSError:
+                        shutil.copyfile(part, path)
+                    else:
+                        with lock:
+                            linked.add(sha)
+                else:
+                    shutil.copyfile(part, path)
+                if index:
+                    advance(size)
+                with lock:
+                    count += 1
+                    if count == 1 or count % 32 == 0 or count == len(downloads):
+                        report(f"{count}/{len(downloads)}  {name}")
+
+        def single(sha, session):
+            name, _, size = groups[sha][0]
+            received = 0
+
+            def update(value):
+                nonlocal received
+                advance(value - received)
+                received = value
+
+            part = self.download(gid, name, size, sha, cache, update, session=session)
+            update(size)
+            stage(sha, part)
+
+        def worker():
+            try:
+                with requests.Session() as session:
+                    while not stopped.is_set():
+                        with lock:
+                            batch = next(jobs, None)
+                        if batch is None:
+                            return
+                        if len(batch) == 1:
+                            single(batch[0], session)
+                        else:
+                            for sha, part in self.download_batch(gid, batch_revision, batch, groups, cache, session):
+                                advance(groups[sha][0][2])
+                                stage(sha, part)
+            except BaseException:
+                stopped.set()
+                raise
+
+        workers = min(8, len(work))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(worker) for _ in range(workers)]
+            for future in futures:
+                future.result()
+        if progress and total:
+            progress(-1)
+        for sha in linked:
+            (cache / (sha + ".part")).unlink()
+
     def install_path(self, gid, installed=None):
         if installed and installed.get("path"):
             return Path(installed["path"])
@@ -219,6 +341,8 @@ class Client:
                 report("Checking game files…")
                 downloads = []
                 for name, (size, sha) in files.items():
+                    if type(size) is not int or size < 0 or not re.fullmatch(r"[a-f0-9]{64}", sha):
+                        raise ValueError(f"Invalid manifest entry: {name}")
                     path = inside(stage, name)
                     if path.is_file() and any(
                         (dest / name).is_relative_to(d) for d in protected
@@ -228,45 +352,9 @@ class Client:
                         continue
                     downloads.append((name, path, size, sha))
 
-                total = sum(size for _, _, size, _ in downloads)
-                completed = 0
-                last_percent = None
-
-                def update_progress(received):
-                    nonlocal last_percent
-                    if progress and total:
-                        percent = (completed + received) * 100 // total
-                        if percent != last_percent:
-                            progress(percent)
-                            last_percent = percent
-
-                update_progress(0)
-                linked = set()
-                with requests.Session() as session:
-                    for index, (name, path, size, sha) in enumerate(downloads, 1):
-                        report(f"{index}/{len(downloads)}  {name}")
-                        part = self.download(gid, name, size, sha, cache, update_progress, session=session)
-                        update_progress(size)
-                        completed += size
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        # Keep the verified cache for retries. Never link two game files
-                        # together: games and prerequisite installers may modify either.
-                        if sha not in linked and not path.exists():
-                            try:
-                                os.link(part, path)
-                            except OSError:
-                                pass  # Different drive or filesystem without hard links.
-                            else:
-                                linked.add(sha)
-                                continue
-                        shutil.copyfile(part, path)
-                if progress and total:
-                    progress(-1)
+                batch_revision = game["revision"] if manifest.get("small_file_tar") else None
+                self.transfer_files(gid, downloads, cache, report, progress, batch_revision)
                 report("Finishing installation…")
-                # Detach cache names before the staged files become writable by
-                # games or installers, including if the process dies after commit.
-                for sha in linked:
-                    (cache / (sha + ".part")).unlink()
                 if dest.exists():
                     dest.replace(backup)
                 stage.replace(dest)

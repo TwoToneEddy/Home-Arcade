@@ -168,6 +168,42 @@ class LibraryWorkflow(unittest.TestCase):
         self.assertEqual((self.dest / "Game.exe").read_bytes(), data)
         self.assertEqual((self.dest / "sound.dat").read_bytes(), b"sound")
 
+    def test_small_file_batches_verify_and_retry(self):
+        for i in range(180):
+            (self.source / f"{i}.dat").write_bytes(str(i).encode())
+        self.admin.post("/edit/" + self.gid, data=self.form)
+        (self.source / "99.dat").write_bytes(b"XX")
+        with self.assertRaisesRegex(ValueError, "Integrity"):
+            self.install()
+        self.assertFalse(self.dest.exists())
+        (self.source / "99.dat").write_bytes(b"99")
+        self.install()
+        for i in range(180):
+            self.assertEqual((self.dest / f"{i}.dat").read_bytes(), str(i).encode())
+
+    def test_public_documents_discovery_and_snapshot(self):
+        from homearcade.sync import anchors, capture, directories, locations
+
+        rule = "PUBLICDOCUMENTS/Steam/RUNE/2713000/remote"
+        game = dict(name="Resonance", saves=[], exe="bin/Game.exe", steam_appid=2713000)
+        self.assertIn(rule, locations(game))
+        game.pop("steam_appid")
+        (self.source / "bin").mkdir()
+        (self.source / "bin/steam_appid.txt").write_text("2713000\n")
+        self.assertIn(rule, locations(game, self.source))
+        roots = anchors(self.state, self.source)
+        public = self.root / "Public" / "Documents"
+        roots["PUBLICDOCUMENTS"] = public
+        save = public / "steam" / "rune" / "2713000" / "remote"
+        save.mkdir(parents=True)
+        (save / "slot").write_bytes(b"progress")
+        with patch("homearcade.sync.anchors", return_value=roots):
+            dirs = directories(game, self.state, self.source)
+            entries = capture(dirs, self.root / "snapshot.zip")
+        self.assertIn(rule + "/slot", entries)
+        game["saves"] = ["GAME/custom"]
+        self.assertEqual(locations(game, self.source), ["GAME/custom"])
+
     def test_corrupt_partial_install_retries_cleanly(self):
         cache = self.state / "download"
         cache.mkdir()

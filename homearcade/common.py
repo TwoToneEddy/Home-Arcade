@@ -9,6 +9,9 @@ import time
 from ipaddress import ip_address
 from pathlib import Path
 
+SMALL_FILE_LIMIT = 64 * 1024
+TAR_BATCH_FILES = 128
+
 PORT = 48961
 DISCOVERY = b"homearcade-discovery-v1"
 
