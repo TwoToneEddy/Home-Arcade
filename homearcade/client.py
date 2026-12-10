@@ -35,7 +35,7 @@ from filelock import FileLock, Timeout
 from . import runtimes, steam
 from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, digest, discover, inside, read_json, write_json
 from .models import Config, Progress, Report
-from .sync import directories, synchronize
+from .sync import directories, record_launch, synchronize
 
 # One file to fetch: manifest name, destination, size and SHA-256.
 Download = tuple[str, Path, int, str]
@@ -594,6 +594,7 @@ class Client:
                     print(f"Save sync deferred: {e}", file=sys.stderr)
                     return False
 
+            record_launch(state)
             attempt()
             try:
                 if game.get("runtime", "windows") != "windows":

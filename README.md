@@ -204,6 +204,21 @@ The client maps these names to Windows user folders or their counterparts under 
 
 The launcher syncs before starting and after exiting. Offline changes are queued on disk. After an offline exit a background worker retries every 30 seconds. Opening the client, refreshing or launching again also retries. If another client advanced the server revision, the server retains the upload as a conflict copy and the client fetches the current save. Open the game's **Save history** and choose **Restore** to make an earlier copy current. Clients receive the restored copy on their next sync.
 
+### Save sync indicator
+
+The desktop apps show an overall light beside **Refresh**, and a line for the selected game. Hover over the overall light to see every installed game. The Decky panel shows the same information each time it opens or you choose **Refresh library**.
+
+| Light | Meaning |
+| --- | --- |
+| Green | Every installed game has saves, the last sync worked and nothing has changed since |
+| Amber | Something needs attention: no saves found, changes not synced yet, the server is unreachable, or another device saved first |
+| Red | A sync failed. The game's line shows the reason |
+| Grey | No games are installed |
+
+The game's line also says when it was last launched through Home Arcade on this device, recorded from v0.1.23 onwards.
+
+**No saves found** means that none of the checked folders contain files. If you have played it, check that its shortcut starts Home Arcade and that its save directories are correct. A conflict stays amber until a newer save syncs, either from playing on or from choosing **Restore** on the server.
+
 Uninstall syncs configured saves before removing the Steam shortcut. If the server cannot complete the sync, the uninstall stops. Windows user-profile folders and the Home Arcade Proton prefix on Linux stay on the device. Inside the game installation, Home Arcade removes unchanged game files and keeps configured save directories, changed files and newly created files in a sibling folder named `<game-id>.uninstalled-<suffix>/files/`. Each uninstall gets its own folder. For an unrecognized save location, copy the retained file back to its original relative path with the game closed.
 
 On the first sync after a reinstall, a surviving local save is uploaded before the current server snapshot is applied. If the server already has a revision, the local upload is kept in **Save history** as a conflict copy. Select **Restore** there to make that version current.

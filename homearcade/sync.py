@@ -6,6 +6,15 @@ anchor that each device maps to a real folder, so one rule works on Windows and 
 The server keeps numbered snapshots of each game's saves, and its current one is the "head".
 A client remembers the revision it last synced with (the "base"). If the head has moved on
 since then, another device has saved, and the client's upload becomes a conflict copy.
+
+Each game's sync.json on the client holds:
+  base      revision last synced with
+  files     checksum of each save file at that point
+  stamp     fingerprint of the save files' sizes and times, to notice later changes cheaply
+  time      when the last successful sync finished
+  error     why the latest sync failed, until one succeeds
+  conflict  set when this device's save was kept as a conflict copy, until a newer save syncs
+  launched  when the game was last started through Home Arcade
 """
 
 from __future__ import annotations
@@ -15,11 +24,14 @@ import os
 import re
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from .models import Game, SaveDirectories
+import requests
+
+from .models import Game, SaveDirectories, SyncStatus
 from .runtimes import SAVE_RULES
 from .common import atomic, inside, read_json, relative, write_json
 
@@ -145,6 +157,18 @@ def directories(game: Game, state: Path, install: Path) -> SaveDirectories:
     return result
 
 
+def fingerprint(dirs: SaveDirectories) -> str:
+    """Summarize the names, sizes and times of the save files without reading their content."""
+    h = hashlib.sha256()
+    for rule, root in dirs.items():
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                info = path.stat()
+                name = f"{rule}/{path.relative_to(root).as_posix()}"
+                h.update(f"{name}\0{info.st_size}\0{info.st_mtime_ns}\0".encode(errors="replace"))
+    return h.hexdigest()
+
+
 def capture(dirs: SaveDirectories, target: Path) -> dict[str, str]:
     """Zip every save file into target and return the checksum of each entry."""
     entries = {}
@@ -185,12 +209,38 @@ def synchronize(api: Callable[..., Any], state: Path, install: Path, game: Game)
 
     Uploading first means local progress always reaches the server before a download can
     overwrite it. If the network fails, the upload stays queued on disk for the next attempt.
+
+    The outcome is recorded for sync_status(), and any exception is passed on to the caller.
     """
+    try:
+        exchange(api, state, install, game)
+    except Exception as error:
+        waiting = isinstance(
+            error,
+            (
+                requests.ConnectionError,
+                requests.Timeout,
+                requests.exceptions.ChunkedEncodingError,
+                TimeoutError,  # No server answered discovery.
+            ),
+        )
+        # Recording the failure must not hide the failure itself.
+        with suppress(OSError, ValueError):
+            sync = read_json(state / "sync.json", {"base": 0, "files": {}})
+            sync["error"] = {"waiting": waiting, "message": str(error) or type(error).__name__}
+            write_json(state / "sync.json", sync)
+        raise
+
+
+def exchange(api: Callable[..., Any], state: Path, install: Path, game: Game) -> None:
+    """Do the work of synchronize()."""
     dirs = directories(game, state, install)
     # sync.json holds the base revision and the checksums of the files last synced.
     journal = state / "sync.json"
     sync = read_json(journal, {"base": 0, "files": {}})
     current = state / "current.zip"
+    # Taken before reading, so a save written during the sync still shows up as a change.
+    stamp = fingerprint(dirs)
     files = capture(dirs, current)
     if files != sync["files"]:
         # Persist before networking. Multiple offline sessions retain individual copies.
@@ -210,7 +260,9 @@ def synchronize(api: Callable[..., Any], state: Path, install: Path, game: Game)
             ).json()
         if not uploaded["conflict"]:
             sync["base"] = uploaded["id"]
+            sync.pop("conflict", None)
         else:
+            sync["conflict"] = {"revision": uploaded["id"]}
             print(
                 f"Conflicting local save retained on server as revision {uploaded['id']}",
                 flush=True,
@@ -228,9 +280,101 @@ def synchronize(api: Callable[..., Any], state: Path, install: Path, game: Game)
         ):
             for chunk in response.iter_content(1024**2):
                 out.write(chunk)
+        conflict = sync.pop("conflict", None)
+        # A conflict without a head is new. After a reinstall, the "conflicting" upload is often
+        # the same save that the server already has, which needs no attention.
+        if conflict and "head" not in conflict and contents(remote) != sync["files"]:
+            sync["conflict"] = {**conflict, "head": head}
         apply_snapshot(remote, dirs, sync["files"])
+        stamp = fingerprint(dirs)
         sync["files"] = capture(dirs, current)
         current.unlink()
         sync["base"] = head
         write_json(journal, sync)
         remote.unlink()
+    sync.pop("error", None)
+    sync.update(stamp=stamp, time=time.time())
+    write_json(journal, sync)
+
+
+def contents(path: Path) -> dict[str, str]:
+    """Return the checksum of each file in a snapshot, in the same form as capture()."""
+    with zipfile.ZipFile(path) as z:
+        return {name: hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()}
+
+
+def record_launch(state: Path) -> None:
+    """Note that the game was started through Home Arcade. Never stops it from starting."""
+    with suppress(OSError, ValueError):
+        sync = read_json(state / "sync.json", {"base": 0, "files": {}})
+        sync["launched"] = time.time()
+        write_json(state / "sync.json", sync)
+
+
+def ago(then: float) -> str:
+    """Describe how long ago a time was, such as "5 min ago"."""
+    minutes = max(0, int(time.time() - then)) // 60
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 24 * 60:
+        return f"{minutes // 60} hr ago"
+    days = minutes // (24 * 60)
+    return "1 day ago" if days == 1 else f"{days} days ago"
+
+
+def sync_status(state: Path, install: Path, game: Game) -> SyncStatus:
+    """Describe whether a game's saves are backed up, using only files on this device.
+
+    Green means that the last sync worked, found saves, and nothing has changed since.
+    """
+    try:
+        sync = read_json(state / "sync.json", {})
+        dirs = directories(game, state, install)
+        queued = any((state / "pending").glob("*.zip"))
+    except (OSError, ValueError) as error:
+        return {"level": "red", "text": f"Sync failed · {error}"}
+    failure = sync.get("error")
+    if failure and not failure["waiting"]:
+        return {"level": "red", "text": f"Sync failed · {failure['message']}"}
+    if queued:
+        return {"level": "amber", "text": "Waiting to upload to the server"}
+    if failure:
+        return {"level": "amber", "text": "Waiting for the server"}
+    if "conflict" in sync:
+        return {
+            "level": "amber",
+            "text": "Conflict · another device saved first. This device's copy is in Save history on the server",
+        }
+    if "time" not in sync:
+        return {"level": "amber", "text": "Not synced yet"}
+    try:
+        changed = fingerprint(dirs) != sync["stamp"]
+    except OSError:
+        # The game is probably replacing its save files right now.
+        changed = True
+    # Shows whether the Steam shortcut really goes through Home Arcade on this device.
+    launched = (
+        f"last launched through Home Arcade {ago(sync['launched'])}"
+        if "launched" in sync
+        else "no launch through Home Arcade recorded"
+    )
+    if changed:
+        return {"level": "amber", "text": f"Changed since the last sync · {launched}"}
+    if not sync["files"]:
+        return {"level": "amber", "text": f"No saves found · {launched}"}
+    return {"level": "green", "text": f"Synced {ago(sync['time'])} · {launched}"}
+
+
+def sync_summary(statuses: Collection[SyncStatus], online: bool) -> SyncStatus:
+    """Combine the status of every installed game into one overall indicator."""
+    for level, text in (("red", "Save sync failed"), ("amber", "Saves not synced")):
+        count = sum(status["level"] == level for status in statuses)
+        if count:
+            return {"level": level, "text": f"{text} · {count} game{'s' if count > 1 else ''}"}
+    if not online:
+        return {"level": "amber", "text": "Server offline"}
+    if not statuses:
+        return {"level": "off", "text": "No saves to sync"}
+    return {"level": "green", "text": "Saves synced"}

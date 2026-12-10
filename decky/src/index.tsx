@@ -2,10 +2,11 @@ import { callable, definePlugin, getExternalResourceURL } from "@decky/api";
 import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 
-type Game = {revision: string; hasCover?: boolean; path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
+type SyncStatus = {level: "green" | "amber" | "red" | "off"; text: string};
+type Game = {sync?: SyncStatus; revision: string; hasCover?: boolean; path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
-type Library = {pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
+type Library = {sync: SyncStatus; pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
 type Shortcut = {windows: boolean; name: string; exe: string; directory: string; options: string; appid?: number};
 type Job = {id: string; gid: string; account: string; action: string; state: string; percent?: number; message: string};
 const request = callable<[Record<string, unknown>], unknown>("request");
@@ -144,6 +145,13 @@ function GameRow({game, server, online, selected}: {game: Game; server: string; 
   </span>;
 }
 
+// Same colours as the desktop app.
+const lights = {green: "#4fd17f", amber: "#ffad33", red: "#ff5c57", off: "#5d6d6a"};
+
+function SyncLight({status}: {status: SyncStatus}) {
+  return <div className="ha-sync"><span aria-hidden="true" style={{background:lights[status.level]}}/><div>{status.text}</div></div>;
+}
+
 function Panel() {
   const [lib,setLib] = useState<Library>();
   const [gid,select] = useState("");
@@ -256,6 +264,9 @@ function Panel() {
       .ha-library-copy strong {font-size:15px;line-height:1.2}
       .ha-library-copy small,.ha-library-path small {font-size:12px;line-height:1.3;opacity:.8}
       .ha-library-path {margin:4px 0;border-left:2px solid #efbb78;padding:2px 10px;font-size:13px;overflow-wrap:anywhere}
+      .ha-sync {display:flex;align-items:center;gap:10px;font-size:13px;overflow-wrap:anywhere}
+      .ha-sync span {flex:0 0 12px;height:12px;border-radius:50%}
+      .ha-sync div {min-width:0}
     `}</style>
     <PanelSection title="Home Arcade">
       {job && <PanelSectionRow>{job.action} · {job.message}</PanelSectionRow>}
@@ -264,6 +275,7 @@ function Panel() {
           Downloading · {job.percent}%
           <progress aria-label="Game download progress" max={100} value={job.percent} style={{width:"100%"}} />
         </div></PanelSectionRow>}
+      {lib?.paired && !choosing && <PanelSectionRow><SyncLight status={lib.sync}/></PanelSectionRow>}
       {message && <PanelSectionRow>{message}</PanelSectionRow>}
       {lib?.message && <PanelSectionRow>Offline · {lib.message}</PanelSectionRow>}
       {pending ? <>
@@ -298,6 +310,7 @@ function Panel() {
         }}><GameRow game={game} server={lib.server} online={lib.online} selected={game.id === gid}/></ButtonItem></PanelSectionRow>
         {game.id === gid && <>
           <PanelSectionRow><div className="ha-library-path"><small>{game.installed ? "Installed in" : "Install location"}</small><br/>{game.path}</div></PanelSectionRow>
+          {game.sync && <PanelSectionRow><SyncLight status={{...game.sync,text:"Saves: " + game.sync.text}}/></PanelSectionRow>}
           {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
           {game.update && btn("Install update",()=>begin("update"),!lib.online)}
           {game.installed && (game.pending || !game.appid ?

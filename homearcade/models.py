@@ -42,6 +42,14 @@ Manifest = dict[str, list[Any]]
 # Save rule, such as "GAME/Saves" -> the real directory on this device.
 SaveDirectories = dict[str, Path]
 
+
+class SyncStatus(TypedDict):
+    """Whether a game's saves are backed up, worded for display by the desktop app and Decky."""
+
+    level: str  # Indicator colour: "green", "amber", "red" or "off" (nothing to sync).
+    text: str
+
+
 # Receives a human-readable status message.
 Report = Callable[[str], object]
 

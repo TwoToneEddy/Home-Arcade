@@ -269,6 +269,71 @@ class LibraryWorkflow(unittest.TestCase):
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
 
+    def test_sync_status(self):
+        from homearcade.sync import record_launch, sync_status, sync_summary
+
+        self.install()
+        game = read_json(self.state / "installed.json")["game"]
+
+        def check(level, text):
+            status = sync_status(self.state, self.dest, game)
+            self.assertEqual(status["level"], level, status)
+            self.assertIn(text, status["text"])
+            return status
+
+        def other_device(content):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("GAME/Saves/slot", content)
+            head = self.c.api("GET", f"/api/{self.gid}/head").json()
+            self.c.api("POST", f"/api/{self.gid}/snapshot", params={"parent": head}, data=buf.getvalue())
+
+        check("amber", "Not synced yet")
+        self.c.sync(self.gid)
+        check("amber", "no launch through Home Arcade recorded")
+        record_launch(self.state)
+        check("amber", "last launched through Home Arcade just now")
+        save = self.dest / "Saves/slot"
+        save.parent.mkdir()
+        save.write_bytes(b"one")
+        check("amber", "Changed")
+        self.c.sync(self.gid)
+        green = check("green", "Synced just now")
+        self.assertEqual(sync_summary([green], True)["level"], "green")
+        self.assertEqual(sync_summary([green], False)["level"], "amber")
+        self.assertEqual(sync_summary([], True)["level"], "off")
+
+        save.write_bytes(b"offline")
+        with patch.object(self.c, "api", side_effect=requests.ConnectionError):
+            with self.assertRaises(requests.ConnectionError):
+                self.c.sync(self.gid)
+        check("amber", "Waiting to upload")
+        self.c.sync(self.gid)
+        check("green", "Synced")
+        with patch.object(self.c, "api", side_effect=requests.HTTPError("403 Forbidden")):
+            with self.assertRaises(requests.HTTPError):
+                self.c.sync(self.gid)
+        self.assertEqual(sync_summary([green, check("red", "403 Forbidden")], True)["level"], "red")
+
+        other_device(b"elsewhere")
+        save.write_bytes(b"local progress")
+        self.c.sync(self.gid)
+        self.assertEqual(save.read_bytes(), b"elsewhere")
+        check("amber", "Conflict")
+        # Another sync with nothing new must not hide the conflict.
+        self.c.sync(self.gid)
+        check("amber", "Conflict")
+        save.write_bytes(b"played on")
+        self.c.sync(self.gid)
+        check("green", "Synced")
+
+        # A reinstall uploads the surviving save again, which is not a real conflict.
+        (self.state / "sync.json").unlink()
+        self.c.sync(self.gid)
+        check("green", "Synced")
+        (self.state / "sync.json").write_text("damaged")
+        check("red", "Sync failed")
+
     def test_uninstall_only_hashes_files_changed_since_install(self):
         self.install()
         # Same size, so only the timestamp and checksum reveal the change.
@@ -716,6 +781,8 @@ class LibraryWorkflow(unittest.TestCase):
             )
             entry = call("catalog")["games"][0]
             self.assertTrue(entry["pending"])
+            self.assertEqual(entry["sync"], {"level": "amber", "text": "Not synced yet"})
+            self.assertEqual(call("catalog")["sync"]["level"], "amber")
             self.assertTrue(self.dest.samefile(entry["path"]))
             self.assertTrue(self.dest.samefile(call("shortcut")["directory"]))
             self.assertTrue((self.dest / "Game.exe").samefile(call("shortcut")["exe"]))

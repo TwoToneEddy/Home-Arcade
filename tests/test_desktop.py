@@ -22,6 +22,11 @@ class InstallQueue(unittest.TestCase):
         self.addCleanup(self.window.deleteLater)
         self.started = []
 
+        # Save checks would read this machine's real Home Arcade folder.
+        guard = patch.object(self.window, "check_saves")
+        guard.start()
+        self.addCleanup(guard.stop)
+
         # Capture jobs instead of running them on a thread.
         def job(fn, message):
             self.window.busy = True
@@ -67,3 +72,21 @@ class InstallQueue(unittest.TestCase):
         self.click("b")
         self.assertEqual(self.window.queue, [])
         self.assertEqual(self.window.action.text(), "Add to queue")
+
+    def test_save_indicator(self):
+        local = {"game": self.games["a"], "path": "unused"}
+        self.window.loaded((self.games, {"a": local}, {}, True, ""))
+        self.window.list.setCurrentRow(0)
+        for level, summary in (
+            ("green", "Saves synced"),
+            ("amber", "Saves not synced · 1 game"),
+            ("red", "Save sync failed · 1 game"),
+        ):
+            self.window.show_saves({"a": {"level": level, "text": "Detail"}})
+            self.assertEqual(self.window.sync_text.text(), summary)
+            self.assertIn(desktop.LIGHTS[level], self.window.sync_light.styleSheet())
+            self.assertIn(desktop.LIGHTS[level], self.window.save_light.styleSheet())
+            self.assertEqual(self.window.save_text.text(), "Saves: Detail")
+        self.assertEqual(self.window.sync_light.toolTip(), "a: Detail")
+        self.window.list.setCurrentRow(1)
+        self.assertTrue(self.window.save_row.isHidden())

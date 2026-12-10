@@ -22,6 +22,7 @@ from filelock import FileLock
 
 from . import client, steam
 from .common import discover_hosts, read_json, write_json
+from .sync import sync_status, sync_summary
 
 
 def catalog(c: client.Client) -> dict[str, Any]:
@@ -54,6 +55,7 @@ def catalog(c: client.Client) -> dict[str, Any]:
         }
         for g in games
     }
+    statuses = []
     for path in (client.HOME / "games").glob("*/installed.json"):
         local = read_json(path)
         g = local["game"]
@@ -66,8 +68,11 @@ def catalog(c: client.Client) -> dict[str, Any]:
                 "revision": g["revision"],
             },
         )
+        status = sync_status(path.parent, Path(local["path"]), g)
+        statuses.append(status)
         item.update(
             installed=True,
+            sync=status,
             path=str(c.install_path(g["id"], local)),
             update=item["revision"] != g["revision"],
             pending=local.get("steam_pending", False)
@@ -89,6 +94,7 @@ def catalog(c: client.Client) -> dict[str, Any]:
         "message": message,
         "games": sorted(result.values(), key=lambda g: g["name"].casefold()),
         "removals": removals,
+        "sync": sync_summary(statuses, online),
     }
 
 

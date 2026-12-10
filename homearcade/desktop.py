@@ -13,6 +13,8 @@ from pathlib import Path
 import shutil
 import sys
 import threading
+import zipfile
+from contextlib import suppress
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -71,7 +73,8 @@ from PySide6.QtWidgets import (
 
 from .client import Client, HOME, settings
 from .common import atomic, discover, read_json, write_json
-from .models import Game, Report
+from .models import Game, Report, SyncStatus
+from .sync import sync_status, sync_summary
 
 # What load_library returns: games by ID, install records by ID, cover images by ID,
 # whether the server is online, and a notice to show (or an empty string).
@@ -80,6 +83,8 @@ LibraryData = tuple[dict[str, Game], dict[str, Any], dict[str, Path], bool, str]
 ASSETS = Path(__file__).with_name("static")
 DISPLAY = "Barlow Condensed"
 AMBER = "#f4bd7c"
+# Save sync indicator colours, by SyncStatus level.
+LIGHTS = {"green": "#4fd17f", "amber": "#ffad33", "red": "#ff5c57", "off": "#5d6d6a"}
 STYLE = """
 QWidget { background:#10191b; color:#edf0e9; font-size:14px }
 QLabel { background:transparent }
@@ -109,6 +114,12 @@ def label(text: str = "", role: str = "") -> QLabel:
     widget.setObjectName(role)
     widget.setTextFormat(Qt.TextFormat.PlainText)
     return widget
+
+
+def set_light(light: QLabel, level: str) -> None:
+    """Colour a small round indicator."""
+    light.setFixedSize(12, 12)
+    light.setStyleSheet(f"background:{LIGHTS[level]};border-radius:6px")
 
 
 def button(text: str, callback: Callable[[], object], primary: bool = False) -> QPushButton:
@@ -225,6 +236,7 @@ class Events(QObject):
     failed = Signal(str)
     progress = Signal(str)
     download_percent = Signal(int)
+    saves_checked = Signal(object)
 
 
 class Pair(QDialog):
@@ -404,7 +416,8 @@ def load_library(report: Report, sync: Collection[str] | None = None) -> Library
                 c.sync(file.parent.name)
             except Timeout:
                 pass
-            except (OSError, requests.RequestException) as error:
+            # One game's damaged saves must not stop the whole library from loading.
+            except (OSError, ValueError, zipfile.BadZipFile, requests.RequestException) as error:
                 notice = f"Save sync deferred · {error}"
     # Start with installed games, so any removed from the server still appear.
     games = {k: v["game"] for k, v in installed.items()}
@@ -452,10 +465,14 @@ class Library(QWidget):
         self.installing: str | None = None
         self.queue: list[str] = []
         self.failures: list[str] = []
+        self.saves: dict[str, SyncStatus] = {}
+        self.checking = False
+        self.recheck = False
         self.events = Events(self)
         self.events.success.connect(self.loaded)
         self.events.failed.connect(self.failed)
         self.events.progress.connect(self.show_status)
+        self.events.saves_checked.connect(self.show_saves)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 16, 24, 16)
         layout.setSpacing(12)
@@ -472,6 +489,12 @@ class Library(QWidget):
         top.addWidget(icon)
         top.addWidget(label("Home Arcade", "brand"))
         top.addStretch()
+        self.sync_light = label()
+        self.sync_text = label("Checking saves…", "muted")
+        set_light(self.sync_light, "amber")
+        top.addWidget(self.sync_light)
+        top.addWidget(self.sync_text)
+        top.addSpacing(10)
         self.refresh = button(
             "Refresh", lambda: self.job(load_library, "Refreshing library…")
         )
@@ -522,6 +545,16 @@ class Library(QWidget):
         self.description.setWordWrap(True)
         info.addWidget(self.title)
         info.addWidget(self.description)
+        self.save_row = QWidget()
+        self.save_row.setStyleSheet("background:transparent")
+        saves = QHBoxLayout(self.save_row)
+        saves.setContentsMargins(0, 0, 0, 0)
+        self.save_light = label()
+        self.save_text = label("", "muted")
+        self.save_text.setWordWrap(True)
+        saves.addWidget(self.save_light)
+        saves.addWidget(self.save_text, 1)
+        info.addWidget(self.save_row)
         row.addLayout(info, 1)
         self.more = QToolButton()
         self.more.setText("Manage")
@@ -546,8 +579,66 @@ class Library(QWidget):
         layout.addWidget(self.download_bar)
         self.events.download_percent.connect(self.show_download_percent)
         self.populate()
+        # Games started from Steam sync in another process, so look for changes regularly.
+        self.save_timer = QTimer(self)
+        self.save_timer.timeout.connect(self.check_saves)
+        self.save_timer.start(10_000)
         if settings()["key"]:
             QTimer.singleShot(0, lambda: self.job(load_library, "Loading library…"))
+
+    def check_saves(self) -> None:
+        """Read every installed game's sync status on a background thread."""
+        if not settings()["key"]:
+            return
+        if self.checking:
+            # The running check may predate this request, so follow it with another.
+            self.recheck = True
+            return
+        self.checking = True
+        installed = dict(self.installed)
+
+        def run() -> None:
+            statuses = {}
+            for gid, local in installed.items():
+                try:
+                    statuses[gid] = sync_status(
+                        HOME / "games" / gid, Path(local["path"]), local["game"]
+                    )
+                except Exception as error:
+                    statuses[gid] = {"level": "red", "text": f"Sync failed · {error}"}
+            # The window may have closed in the meantime.
+            with suppress(RuntimeError):
+                self.events.saves_checked.emit(statuses)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_saves(self, statuses: dict[str, SyncStatus]) -> None:
+        """Show the overall sync indicator, and the one for the selected game."""
+        self.checking = False
+        if self.recheck:
+            self.recheck = False
+            self.check_saves()
+            return
+        self.saves = statuses
+        summary = sync_summary(statuses.values(), self.online)
+        set_light(self.sync_light, summary["level"])
+        self.sync_text.setText(summary["text"])
+        tip = "\n".join(
+            f"{self.games[gid]['name']}: {status['text']}"
+            for gid, status in statuses.items()
+            if gid in self.games
+        )
+        self.sync_light.setToolTip(tip)
+        self.sync_text.setToolTip(tip)
+        self.show_selected_save()
+
+    def show_selected_save(self) -> None:
+        gid = self.selected()
+        status = self.saves.get(gid) if gid in self.installed else None
+        self.save_row.setVisible(bool(status))
+        if status:
+            set_light(self.save_light, status["level"])
+            self.save_text.setText("Saves: " + status["text"])
 
     def show_download_percent(self, percent: int) -> None:
         """Update the progress bar. A negative value hides it."""
@@ -630,6 +721,8 @@ class Library(QWidget):
         self.hero.connect_button.setVisible(not paired)
         self.refresh.setVisible(paired)
         self.settings_button.setVisible(paired)
+        self.sync_light.setVisible(paired)
+        self.sync_text.setVisible(paired)
         self.bar.setVisible(paired)
 
         if count:
@@ -702,6 +795,7 @@ class Library(QWidget):
         self.more.setEnabled(not self.busy)
         self.settings_button.setEnabled(not self.busy)
         self.refresh.setEnabled(not self.busy and paired)
+        self.show_selected_save()
 
     def can_queue(self, gid: str) -> bool:
         return (
@@ -778,6 +872,7 @@ class Library(QWidget):
     def loaded(self, result: LibraryData) -> None:
         self.games, self.installed, self.images, self.online, notice = result
         self.populate()
+        self.check_saves()
         self.finish(notice)
 
     def failed(self, msg: str) -> None:
