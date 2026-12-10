@@ -1,15 +1,34 @@
+"""Back up and restore save games.
+
+Each save location is a rule such as "DOCUMENTS/My Games/Orbit". The first part is an
+anchor that each device maps to a real folder, so one rule works on Windows and Proton.
+
+The server keeps numbered snapshots of each game's saves, and its current one is the "head".
+A client remembers the revision it last synced with (the "base"). If the head has moved on
+since then, another device has saved, and the client's upload becomes a conflict copy.
+"""
+
+from __future__ import annotations
+
 import hashlib
 import os
 import re
 import time
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+from .models import Game, SaveDirectories
 from .runtimes import SAVE_RULES
 from .common import atomic, inside, read_json, relative, write_json
 
 
-def locations(game, install=None):
+def locations(game: Game, install: Path | None = None) -> list[str]:
+    """Return the save rules for a game.
+
+    Rules entered in the editor replace automatic detection completely.
+    """
     if game["saves"]:
         return game["saves"]
     if game.get("runtime") in SAVE_RULES:
@@ -26,6 +45,8 @@ def locations(game, install=None):
             rules[-1] += "/Saved/SaveGames"
     except ValueError:
         pass
+    # Some games keep saves in a Public Documents folder named after their Steam app ID.
+    # Use the published ID, or look for the marker file that some games ship with.
     appid = str(game.get("steam_appid", ""))
     if not appid and install and game.get("exe"):
         for folder in (inside(install, game["exe"]).parent, install):
@@ -41,7 +62,8 @@ def locations(game, install=None):
     return rules
 
 
-def proton_path(root, sub):
+def proton_path(root: Path, sub: str) -> Path:
+    """Resolve sub below root, matching existing names without regard to case."""
     # Wine opens Windows paths case-insensitively on a case-sensitive host.
     for part in relative(sub).split("/"):
         path = root / part
@@ -51,7 +73,11 @@ def proton_path(root, sub):
     return root
 
 
-def anchors(state, install):
+def anchors(state: Path, install: Path) -> dict[str, Path]:
+    """Map each anchor name to its real folder on this device.
+
+    On Linux these are folders inside the game's own Proton prefix.
+    """
     user = (
         Path.home()
         if os.name == "nt"
@@ -75,6 +101,7 @@ def anchors(state, install):
     }
 
     if os.name == "nt":
+        # Windows lets people move these folders, so prefer the registry to the defaults.
         import winreg
 
         try:
@@ -103,7 +130,8 @@ def anchors(state, install):
     return roots
 
 
-def directories(game, state, install):
+def directories(game: Game, state: Path, install: Path) -> SaveDirectories:
+    """Map each of the game's save rules to its real directory, which may not exist yet."""
     roots = anchors(state, install)
     result = {}
     for rule in locations(game, install):
@@ -112,11 +140,13 @@ def directories(game, state, install):
         root = roots[anchor].resolve()
         if anchor == "PUBLICDOCUMENTS" and os.name != "nt":
             sub = proton_path(root, sub).relative_to(root).as_posix()
+        # inside() stops a rule or a link from pointing outside its anchor.
         result[rule] = inside(root, sub)
     return result
 
 
-def capture(dirs, target):
+def capture(dirs: SaveDirectories, target: Path) -> dict[str, str]:
+    """Zip every save file into target and return the checksum of each entry."""
     entries = {}
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as z:
         for rule, root in dirs.items():
@@ -132,7 +162,12 @@ def capture(dirs, target):
     return entries
 
 
-def apply_snapshot(path, dirs, old):
+def apply_snapshot(path: Path, dirs: SaveDirectories, old: dict[str, str]) -> None:
+    """Make the local saves match a snapshot.
+
+    old lists the files from the last sync. Those missing from the snapshot were deleted on
+    another device, so they are deleted here. Any other extra local files are left alone.
+    """
     with zipfile.ZipFile(path) as z:
         keys = set(z.namelist())
         for rule, root in dirs.items():
@@ -145,8 +180,14 @@ def apply_snapshot(path, dirs, old):
                     inside(root, key[len(prefix) :]).unlink(missing_ok=True)
 
 
-def synchronize(api, state, install, game):
+def synchronize(api: Callable[..., Any], state: Path, install: Path, game: Game) -> None:
+    """Upload local save changes, then fetch the server's current snapshot if it is newer.
+
+    Uploading first means local progress always reaches the server before a download can
+    overwrite it. If the network fails, the upload stays queued on disk for the next attempt.
+    """
     dirs = directories(game, state, install)
+    # sync.json holds the base revision and the checksums of the files last synced.
     journal = state / "sync.json"
     sync = read_json(journal, {"base": 0, "files": {}})
     current = state / "current.zip"
@@ -161,6 +202,7 @@ def synchronize(api, state, install, game):
         write_json(journal, sync)
     current.unlink(missing_ok=True)
     prefix = f"/api/{game['id']}"
+    # Names are timestamps, so this uploads the oldest queued snapshot first.
     for item in sorted((state / "pending").glob("*.zip")):
         with item.open("rb") as body:
             uploaded = api(
@@ -174,6 +216,8 @@ def synchronize(api, state, install, game):
                 flush=True,
             )
         write_json(journal, sync)
+        # Remove the upload only after its result is saved. If this is interrupted, the
+        # server recognizes the repeated upload and returns the original result.
         item.unlink()
     head = api("GET", prefix + "/head").json()
     if head and head != sync["base"]:

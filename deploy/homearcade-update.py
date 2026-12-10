@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Host-side release updater. Run 'enable' once from the release Compose directory."""
+"""Host-side release updater. Run 'enable' once from the release Compose directory.
+
+A systemd timer then runs 'tick' every 30 seconds to look for a request from the web
+interface. This file is downloaded and run by itself, so it uses only the standard library
+and must keep working on Python 3.8.
+"""
+
+from __future__ import annotations
 
 import argparse
 import fcntl
@@ -13,6 +20,7 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 REPO = "TwoToneEddy/Home-Arcade"
 IMAGE = f"ghcr.io/{REPO.lower()}:"
@@ -20,10 +28,12 @@ TAG = r"v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}"
 UPDATER_DIR = Path.home() / ".local/share/homearcade-updater"
 COMPOSE = Path("compose.yaml")
 CANDIDATE = Path(".homearcade-next.yaml")
+# Exists only while switching versions, so that an interrupted update can be recovered.
 JOURNAL = Path(".homearcade-update.json")
 
 
-def atomic(path, data):
+def atomic(path: Path, data: bytes) -> None:
+    """Replace a file in one step, so an interruption can't leave it half written."""
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         tmp = Path(out.name)
         try:
@@ -36,12 +46,14 @@ def atomic(path, data):
     tmp.replace(path)
 
 
-def get(url):
+def get(url: str) -> bytes:
+    """Download a small file, reading at most 1 MiB."""
     with urllib.request.urlopen(url, timeout=20) as response:
         return response.read(1024 * 1024)
 
 
-def latest():
+def latest() -> str:
+    """Return the tag of the latest stable release."""
     tag = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/latest"))[
         "tag_name"
     ]
@@ -50,13 +62,15 @@ def latest():
     return tag
 
 
-def compose(*args, file=COMPOSE):
+def compose(*args: str, file: Path = COMPOSE) -> str:
+    """Run a docker compose command and return its output."""
     return subprocess.check_output(
         ["docker", "compose", "-f", str(file), *args], text=True, timeout=900
     ).strip()
 
 
-def installed(file):
+def installed(file: Path) -> str:
+    """Return the release tag that a Compose file selects."""
     image = compose("config", "--images", file=file)
     if not re.fullmatch(re.escape(IMAGE) + TAG, image):
         raise ValueError(
@@ -65,7 +79,8 @@ def installed(file):
     return image[len(IMAGE) :]
 
 
-def report(action, message=""):
+def report(action: str, message: str = "") -> dict[str, Any]:
+    """Exchange a message with the running server (see homearcade/updates.py)."""
     return json.loads(
         compose(
             "exec",
@@ -80,15 +95,18 @@ def report(action, message=""):
     )
 
 
-def start(file):
+def start(file: Path) -> None:
+    """Start the server from a Compose file and wait for it to become healthy."""
     compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "120", file=file)
 
 
-def newer(a, b):
+def newer(a: str, b: str) -> bool:
+    """Return whether tag a is a later version than tag b."""
     return tuple(map(int, a[1:].split("."))) > tuple(map(int, b[1:].split(".")))
 
 
-def apply(tag):
+def apply(tag: str) -> None:
+    """Download, verify and start a release, then make its Compose file the current one."""
     old = installed(COMPOSE)
     if tag == old:
         return
@@ -111,7 +129,12 @@ def apply(tag):
     CANDIDATE.replace(COMPOSE)
 
 
-def recover():
+def recover() -> tuple[str, str]:
+    """Start whichever version compose.yaml selects, and return a phase and message.
+
+    compose.yaml is only replaced after a healthy start, so if an update was interrupted it
+    still selects the previous version.
+    """
     target = json.loads(JOURNAL.read_bytes())["tag"]
     start(COMPOSE)
     if installed(COMPOSE) == target:
@@ -119,7 +142,8 @@ def recover():
     return "failed", "The update did not finish. The previous server is running."
 
 
-def tick():
+def tick() -> None:
+    """Install a release if the web interface has asked for one."""
     if JOURNAL.exists():
         phase, message = recover()
         report(phase, message)
@@ -150,7 +174,8 @@ def tick():
     JOURNAL.unlink(missing_ok=True)
 
 
-def enable():
+def enable() -> None:
+    """Install the systemd timer, and bring an older installation up to date."""
     if not COMPOSE.is_file() or not Path(".env").is_file():
         raise ValueError(
             "Run this in your existing Home Arcade release Compose directory."
@@ -217,6 +242,7 @@ WantedBy=timers.target
         check=True,
     )
     user = getpass.getuser()
+    # User services normally stop at logout. Lingering keeps the timer running.
     linger = subprocess.run(
         ["loginctl", "show-user", user, "-p", "Linger", "--value"],
         capture_output=True,
@@ -231,12 +257,13 @@ WantedBy=timers.target
     print("Host updater enabled. Open Settings in Home Arcade.")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["enable", "tick"])
     action = parser.parse_args().action
     UPDATER_DIR.mkdir(parents=True, exist_ok=True)
     with (UPDATER_DIR / "lock").open("a") as lock:
+        # Only one updater may run at a time. A second one waits here.
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == "enable":
             enable()

@@ -1,5 +1,7 @@
 """Inspect and extract portable game archives into newly allocated library folders."""
 
+from __future__ import annotations
+
 import hashlib
 import os
 import re
@@ -8,26 +10,33 @@ import stat
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Union
 
 import rarfile
 
 from .common import relative
+from .models import Manifest, Progress
+
+Archive = Union[zipfile.ZipFile, tarfile.TarFile, rarfile.RarFile]
 
 EXTENSIONS = (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".zip", ".tar", ".rar")
 
 
-def extension(name):
+def extension(name: str) -> str:
+    """Return the supported archive extension of a filename, or an empty string."""
     return next((ext for ext in EXTENSIONS if name.lower().endswith(ext)), "")
 
 
-def check_rar_header(info):
+def check_rar_header(info: Any) -> None:
+    """Reject multi-volume archives as soon as rarfile reads the header."""
     if info.type == rarfile.RAR_BLOCK_MAIN and info.flags & rarfile.RAR_MAIN_VOLUME:
         raise ValueError("Choose a single-volume RAR archive.")
 
 
-def open_archive(source, ext):
+def open_archive(source: Path, ext: str) -> Archive:
     if ext == ".rar":
         return rarfile.RarFile(source, errors="strict", info_callback=check_rar_header, part_only=True)
     if ext == ".zip":
@@ -35,7 +44,12 @@ def open_archive(source, ext):
     return tarfile.open(source, "r:*")
 
 
-def members(archive):
+def members(archive: Archive) -> Iterator[tuple[str, bool, int, Any]]:
+    """Yield the name, directory flag, size and raw entry of each archive member.
+
+    Links, devices and encrypted entries raise ValueError, as they could write outside the
+    game folder or can't be read.
+    """
     if isinstance(archive, zipfile.ZipFile):
         for info in archive.infolist():
             kind = stat.S_IFMT(info.external_attr >> 16)
@@ -62,13 +76,25 @@ def members(archive):
             yield info.name, info.isdir(), info.size, info
 
 
-def inspect_archive(source, dest=None, advance=None, manifest=None):
+def inspect_archive(
+    source: Path,
+    dest: Path | None = None,
+    advance: Progress | None = None,
+    manifest: Manifest | None = None,
+) -> list[str]:
+    """Check an archive and return the executables inside it.
+
+    With dest, also extract it there and record each file's size and checksum in manifest.
+    advance receives the size of each piece of data processed.
+    """
     ext = extension(source.name)
     if not ext:
         raise ValueError("Choose a ZIP, TAR or RAR archive.")
-    seen = {}
-    files = set()
-    executables = []
+    # Lowercase path -> its exact spelling and whether it is a directory. Windows ignores
+    # case, so two spellings of one path would overwrite each other there.
+    seen: dict[str, tuple[str, bool]] = {}
+    files: set[str] = set()
+    executables: list[str] = []
     available = shutil.disk_usage(dest).free if dest else None
     try:
         with open_archive(source, ext) as archive:
@@ -82,6 +108,7 @@ def inspect_archive(source, dest=None, advance=None, manifest=None):
                     continue
                 name = relative(raw.rstrip("/") if directory else raw)
                 path = Path(name)
+                # Check each parent folder too, as archives often leave out entries for them.
                 for part in (*reversed(path.parents), path):
                     if part == Path("."):
                         continue
@@ -101,6 +128,7 @@ def inspect_archive(source, dest=None, advance=None, manifest=None):
                 if path.suffix.lower() == ".exe":
                     executables.append(name)
                 if dest:
+                    # Check as we go, because an archive's total size isn't known in advance.
                     available -= size
                     if available < 0:
                         raise ValueError(
@@ -135,7 +163,16 @@ def inspect_archive(source, dest=None, advance=None, manifest=None):
 
 
 @contextmanager
-def library_folder(destination, source=None, advance=None):
+def library_folder(
+    destination: Path,
+    source: Path | None = None,
+    advance: Progress | None = None,
+) -> Iterator[tuple[Manifest | None, Callable[[], None]]]:
+    """Extract an archive beside its destination and yield its manifest and a commit function.
+
+    Calling commit moves the game into the library. If the block fails, everything is removed,
+    even after a commit. Without a source, the folder already exists and nothing is done.
+    """
     if source is None:
         yield None, lambda: None
         return
@@ -146,11 +183,11 @@ def library_folder(destination, source=None, advance=None):
     ) as tmp:
         stage = Path(tmp) / "game"
         stage.mkdir()
-        manifest = {}
+        manifest: Manifest = {}
         inspect_archive(source, stage, advance, manifest)
         moved = False
 
-        def commit():
+        def commit() -> None:
             nonlocal moved
             # Reserve the final name exclusively even when two imports finish together.
             if os.name == "nt":
@@ -175,7 +212,8 @@ def library_folder(destination, source=None, advance=None):
             raise
 
 
-def uploaded_path(directory, token):
+def uploaded_path(directory: Path, token: str) -> Path:
+    """Return the path of an upload, after checking that its token is one we issued."""
     if not re.fullmatch(
         r"[a-f0-9]{32}(?:\.tar\.(?:gz|xz|bz2)|\.(?:rar|zip|tar|tgz|tbz2|txz))", token
     ):

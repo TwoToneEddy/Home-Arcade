@@ -1,5 +1,8 @@
 """Native launch methods for games distributed as source data rather than Windows apps."""
 
+from __future__ import annotations
+
+from collections.abc import Iterable
 import os
 from pathlib import Path
 import platform
@@ -13,6 +16,7 @@ import requests
 from filelock import FileLock
 
 from .common import digest, inside
+from .models import Game, Report
 
 LONGSHOT = "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.0.0/longshot-builder-v4.0.0-"
 LANTERN = "https://github.com/Awakenchan/LanternEngine/releases/download/v0.9.43/LanternEngine-v0.9.43-"
@@ -39,14 +43,15 @@ ASSETS = {
         ),
     },
 }
+# These runtimes always save to a fixed place, so no detection is needed.
 SAVE_RULES = {
     "longshot": "GAME/.homearcade/profile/saves/save",
     "lantern": "GAME/.homearcade/user/savedata",
 }
 
 
-def game_input(kind, files):
-    """Find exactly one upstream input in the published manifest. Empty string means root."""
+def game_input(kind: str, files: Iterable[str]) -> str:
+    """Find the one supported input in the published files. An empty string means the root."""
     paths = [Path(name) for name in files]
     if any(p.parts[0].casefold() == ".homearcade" for p in paths):
         raise ValueError("The .homearcade folder is reserved for client runtime files")
@@ -72,7 +77,8 @@ def game_input(kind, files):
     return "" if path == Path(".") else path.as_posix()
 
 
-def artifact(cache, url, sha, report):
+def artifact(cache: Path, url: str, sha: str, report: Report) -> Path:
+    """Return a verified runtime download from the cache, fetching or resuming it if needed."""
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / sha
     with FileLock(cache / (sha + ".lock")):
@@ -87,6 +93,7 @@ def artifact(cache, url, sha, report):
             timeout=(10, 90),
             headers={"Range": f"bytes={start}-"} if start else {},
         ) as response:
+            # 416 means there is nothing left to download after the bytes we already have.
             if response.status_code == 416:
                 if digest(part) == sha:
                     part.replace(path)
@@ -94,6 +101,7 @@ def artifact(cache, url, sha, report):
                 part.unlink()
                 raise ValueError("Runtime download changed. Retry installation.")
             response.raise_for_status()
+            # A server may ignore the range and send the whole file, so only append to a 206.
             append = start and response.status_code == 206
             if append and not response.headers.get("Content-Range", "").startswith(
                 f"bytes {start}-"
@@ -109,11 +117,12 @@ def artifact(cache, url, sha, report):
     return path
 
 
-def unpack_lantern(archive, target, system):
-    """Both releases wrap the payload in a folder; Windows stores backslash paths."""
+def unpack_lantern(archive: Path, target: Path, system: str) -> None:
+    """Extract a Lantern Engine release into target without its wrapper folder."""
     prefix = "BloodbornePC/" if system == "windows" else "LanternEngine/"
 
-    def output(name):
+    def output(name: str) -> Path:
+        """Map an archive entry to its destination. Windows archives use backslashes."""
         name = name.replace("\\", "/")
         if not name.startswith(prefix):
             raise ValueError("Unexpected Lantern Engine archive layout")
@@ -146,7 +155,12 @@ def unpack_lantern(archive, target, system):
                     dest.chmod(0o755)
 
 
-def host_environment():
+def host_environment() -> dict[str, str]:
+    """Return the environment to use for programs outside our own bundle.
+
+    The AppImage points LD_LIBRARY_PATH at its bundled libraries, which can break other
+    programs. Restore the value from before it started.
+    """
     env = os.environ.copy()
     if getattr(sys, "frozen", False) and os.name != "nt":
         if env.get("LD_LIBRARY_PATH_ORIG"):
@@ -156,7 +170,8 @@ def host_environment():
     return env
 
 
-def native_system():
+def native_system() -> str:
+    """Return "windows" or "linux", or raise ValueError if the runtimes don't support it."""
     if platform.machine().lower() not in {"amd64", "x86_64"} or sys.platform not in {
         "linux",
         "win32",
@@ -165,7 +180,8 @@ def native_system():
     return "windows" if os.name == "nt" else "linux"
 
 
-def install(game, dest, state, cache, report):
+def install(game: Game, dest: Path, state: Path, cache: Path, report: Report) -> None:
+    """Set up the runtime for an installed game, inside its .homearcade folder."""
     kind = game["runtime"]
     system = native_system()
     url, sha = ASSETS[kind][system]
@@ -216,7 +232,8 @@ def install(game, dest, state, cache, report):
         unpack_lantern(asset, engine, system)
 
 
-def play(game, dest):
+def play(game: Game, dest: Path) -> int:
+    """Run a game through its runtime, wait for it to exit and return its exit code."""
     system = native_system()
     root = inside(dest, ".homearcade")
     env = host_environment()

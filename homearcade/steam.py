@@ -1,3 +1,7 @@
+"""Steam integration: library shortcuts, artwork and launching games, through Proton on Linux."""
+
+from __future__ import annotations
+
 import io
 import os
 import shlex
@@ -5,6 +9,7 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+from typing import Any
 
 import psutil
 import vdf
@@ -12,8 +17,10 @@ from filelock import FileLock
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .common import atomic, inside, write_json
+from .models import Config, Game
 from .runtimes import host_environment
 
+# Artwork slot -> Steam's filename suffix and the largest size to store.
 SLOTS = {
     "cover": ("p", (600, 900)),
     "banner": ("_hero", (1920, 620)),
@@ -22,7 +29,8 @@ SLOTS = {
 }
 
 
-def steam_root():
+def steam_root() -> Path:
+    """Return the Steam folder for this user."""
     if os.name == "nt":
         import winreg
 
@@ -31,7 +39,11 @@ def steam_root():
     return Path.home() / ".steam/steam"
 
 
-def profile(config):
+def profile(config: Config) -> Path:
+    """Return the config folder of the Steam account to manage.
+
+    Without an account in the settings, this only succeeds if the device has exactly one.
+    """
     root = Path(config["steam"])
     if config.get("account"):
         p = root / "userdata" / config["account"] / "config"
@@ -44,13 +56,21 @@ def profile(config):
     return profiles[0]
 
 
-def ensure_closed():
+def ensure_closed() -> None:
+    """Raise ValueError if Steam is running.
+
+    Steam rewrites shortcuts.vdf from memory when it exits, which would undo our changes.
+    """
     for proc in psutil.process_iter(["name"]):
         if (proc.info["name"] or "").lower() in {"steam", "steam.exe"}:
             raise ValueError("Exit Steam completely before changing installed games")
 
 
-def run_exe(config, state, folder, name, args):
+def run_exe(config: Config, state: Path, folder: Path, name: str, args: list[str]) -> int:
+    """Run a Windows program from a game folder, wait for it and return its exit code.
+
+    On Linux it runs through Proton, using a prefix that belongs to this game alone.
+    """
     exe = inside(folder, name)
     cmd = [str(exe), *args]
     env = host_environment()
@@ -79,6 +99,8 @@ def run_exe(config, state, folder, name, args):
         if manifest.exists():
             with manifest.open(encoding="utf-8") as f:
                 runtime_id = vdf.load(f)["manifest"].get("require_tool_appid")
+            # Newer Proton versions must run inside a matching Steam Linux Runtime container.
+            # It can be installed in any of the user's Steam libraries.
             if runtime_id:
                 libraries = [root / "steamapps", proton.parent.parent.parent]
                 library_config = root / "steamapps/libraryfolders.vdf"
@@ -110,6 +132,7 @@ def run_exe(config, state, folder, name, args):
     try:
         return subprocess.run(cmd, check=False, cwd=exe.parent, env=env).returncode
     except OSError as error:
+        # 740 is ERROR_ELEVATION_REQUIRED: the program needs administrator rights.
         if os.name != "nt" or getattr(error, "winerror", None) != 740:
             raise
         # Let Windows show its normal elevation prompt for installers that require it.
@@ -129,7 +152,13 @@ def run_exe(config, state, folder, name, args):
         ).returncode
 
 
-def artwork(game, slot, size, folder=None):
+def artwork(
+    game: Game,
+    slot: str,
+    size: tuple[int, int],
+    folder: Path | None = None,
+) -> Image.Image:
+    """Load the published image for a slot, or draw a placeholder with the game's name."""
     if folder and slot in game["art"]:
         with Image.open(inside(folder, game["art"][slot])) as im:
             return im.convert("RGBA")
@@ -145,21 +174,30 @@ def artwork(game, slot, size, folder=None):
     return im
 
 
-def launcher_command(action, gid):
+def launcher_command(action: str, gid: str) -> list[str]:
+    """Return the command that starts this client again to perform an action on a game."""
     if getattr(sys, "frozen", False):
         return [os.environ.get("APPIMAGE") or sys.executable, action, gid]
     exe = Path(sys.executable)
+    # pythonw.exe runs without opening a console window.
     if os.name == "nt" and exe.with_name("pythonw.exe").exists():
         exe = exe.with_name("pythonw.exe")
     return [str(exe), "-m", "homearcade.client", action, gid]
 
 
-def shortcut_fields(game, folder):
+def shortcut_fields(game: Game, folder: Path) -> dict[str, str]:
+    """Return the target, start folder and launch options for a game's Steam shortcut.
+
+    Windows games target their own executable. The launch options then wrap it in our
+    "steam-play" command, which syncs saves before and after the game.
+    """
     gid = game["id"]
     if game.get("runtime", "windows") != "windows":
         exe, *args = launcher_command("play", gid)
         return {"exe": exe, "directory": str(folder), "options": " ".join(args)}
     exe = inside(folder, game["exe"])
+    # TODO: confirm that Steam on Windows honours %command% for non-Steam shortcuts.
+    # If it does not, games start without our wrapper and their saves never sync.
     wrapper = launcher_command("steam-play", gid)
     quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
     return {
@@ -169,7 +207,8 @@ def shortcut_fields(game, folder):
     }
 
 
-def write_grid(grid, appid, game, folder):
+def write_grid(grid: Path, appid: int, game: Game, folder: Path) -> None:
+    """Write a shortcut's artwork into Steam's grid folder, which names files by app ID."""
     grid.mkdir(exist_ok=True)
     for slot, (suffix, size) in SLOTS.items():
         image = artwork(game, slot, size, folder)
@@ -177,12 +216,14 @@ def write_grid(grid, appid, game, folder):
         buf = io.BytesIO()
         image.save(buf, format="PNG")
         atomic(grid / f"{appid}{suffix}.png", buf.getvalue())
+        # Steam also has a landscape tile, which we crop from the banner.
         if slot == "banner":
             buf = io.BytesIO()
             ImageOps.fit(image, (920, 430)).save(buf, format="PNG")
             atomic(grid / f"{appid}.png", buf.getvalue())
 
     placement = grid / f"{appid}.json"
+    # Keep the logo position if the user has already moved it in Steam.
     if not placement.exists():
         write_json(
             placement,
@@ -197,13 +238,19 @@ def write_grid(grid, appid, game, folder):
         )
 
 
-def remove_grid(grid, appid):
+def remove_grid(grid: Path, appid: int) -> None:
+    """Delete the artwork that write_grid created."""
     (grid / f"{appid}.json").unlink(missing_ok=True)
     for suffix in ["", *(s[0] for s in SLOTS.values())]:
         (grid / f"{appid}{suffix}.png").unlink(missing_ok=True)
 
 
-def owns_shortcut(entry, gid):
+def owns_shortcut(entry: dict[str, Any], gid: str) -> bool:
+    """Return whether a Steam shortcut was created by Home Arcade for this game.
+
+    Besides our own tag, this recognizes our launch options, including those written by
+    earlier versions.
+    """
     fields = {k.lower(): v for k, v in entry.items()}
     return (
         "homearcade-" + gid in fields.get("tags", {}).values()
@@ -215,7 +262,8 @@ def owns_shortcut(entry, gid):
     )
 
 
-def managed_appid(config, gid):
+def managed_appid(config: Config, gid: str) -> int | None:
+    """Return the app ID of this game's Steam shortcut, if it has one."""
     dest = profile(config) / "shortcuts.vdf"
     if dest.is_file():
         entries = vdf.binary_loads(dest.read_bytes(), mapper=dict)["shortcuts"]
@@ -225,7 +273,11 @@ def managed_appid(config, gid):
     return None
 
 
-def shortcut(config, game, folder, remove=False):
+def shortcut(config: Config, game: Game, folder: Path, remove: bool = False) -> None:
+    """Create, replace or remove a game's Steam shortcut and artwork.
+
+    Steam must be closed. Other shortcuts are kept, and the old file is saved as a backup.
+    """
     ensure_closed()
     directory = profile(config)
     dest = directory / "shortcuts.vdf"
@@ -239,6 +291,8 @@ def shortcut(config, game, folder, remove=False):
         entries = list(data["shortcuts"].values())
         owned = [s for s in entries if owns_shortcut(s, game["id"])]
         entries = [s for s in entries if s not in owned]
+        # Reuse the ID of an existing shortcut, as its artwork files are named after it.
+        # Steam expects the top bit to be set for shortcuts.
         appid = (
             (owned[0]["appid"] & 0xFFFFFFFF)
             if owned
@@ -253,6 +307,7 @@ def shortcut(config, game, folder, remove=False):
             spec = shortcut_fields(game, folder)
             entries.append(
                 {
+                    # The file stores this unsigned 32-bit ID as a signed number.
                     "appid": appid - 2**32,
                     "AppName": game["name"],
                     "Exe": f'"{spec["exe"]}"',

@@ -1,4 +1,10 @@
-"""JSON commands used by the Decky backend through the bundled Linux client."""
+"""Commands for the Decky plugin, run through the bundled Linux client.
+
+The plugin's backend sends one JSON request and reads one JSON result. Steam stays open in
+Gaming Mode, so the plugin's frontend edits shortcuts itself through Steam's own interface.
+"""
+
+from __future__ import annotations
 
 import base64
 import hashlib
@@ -8,6 +14,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
@@ -17,7 +24,11 @@ from . import client, steam
 from .common import discover_hosts, read_json, write_json
 
 
-def catalog(c):
+def catalog(c: client.Client) -> dict[str, Any]:
+    """List published and installed games, falling back to the cached list when offline.
+
+    "removals" lists shortcuts that the plugin still has to delete from Steam.
+    """
     cache = client.HOME / "catalog.json"
     online = False
     message = ""
@@ -81,13 +92,19 @@ def catalog(c):
     }
 
 
-def public_pair(pending):
+def public_pair(pending: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the parts of a pairing request that are safe to show, leaving out its key."""
     if pending:
         return {k: pending[k] for k in ("id", "server")}
     return None
 
 
-def pair_device(action, request, c, pending_file):
+def pair_device(action: str, request: dict[str, Any], c: client.Client, pending_file: Path) -> Any:
+    """Start, check or cancel a request to pair this device.
+
+    The device creates its own key and sends only a hash. The key starts working once someone
+    approves the request on the server.
+    """
     with FileLock(str(pending_file) + ".lock"):
         pending = read_json(pending_file)
         if pending and pending["expires"] <= time.time():
@@ -163,7 +180,8 @@ def pair_device(action, request, c, pending_file):
         return status
 
 
-def download_plugin(c):
+def download_plugin(c: client.Client) -> str:
+    """Save the server's plugin ZIP to Downloads, so Decky can install the update."""
     if not c.config["key"]:
         raise ValueError("Pair with a Home Arcade server first.")
     target = Path.home() / "Downloads" / "HomeArcade-Decky.zip"
@@ -187,7 +205,8 @@ def download_plugin(c):
     return str(target)
 
 
-def dispatch(request):
+def dispatch(request: dict[str, Any]) -> Any:
+    """Run one request from the plugin and return its JSON-compatible result."""
     action = request["action"]
     c = client.Client()
     account = request["account"]
@@ -222,6 +241,7 @@ def dispatch(request):
         return pair_device(action, request, c, pending_file)
     gid = request["gid"]
     state = c.state(gid)
+    # The backend reads these prefixed lines from our output to show progress.
     if action in ("install", "update"):
         c.install(
             gid,
@@ -237,6 +257,7 @@ def dispatch(request):
         c.recover(state)
         record = state / "installed.json"
         local = read_json(record)
+        # The plugin has deleted the shortcut from Steam, so clear up what is left.
         if action == "removed":
             pending = read_json(state / "steam-removal.json")
             if pending and not local and pending["account"] == account:
@@ -256,6 +277,7 @@ def dispatch(request):
                 "windows": local["game"].get("runtime", "windows") == "windows",
                 "appid": local.get("steam_id") or steam.managed_appid(c.config, gid),
             }
+        # The plugin has created the shortcut, and is telling us the ID that Steam chose.
         if action == "attach":
             appid = request["appid"]
             if type(appid) is not int or not 0x80000000 <= appid <= 0xFFFFFFFF:
@@ -280,6 +302,7 @@ def dispatch(request):
             appid = local["steam_id"]
             path = steam.profile(c.config) / "grid" / f"{appid}{suffix}.png"
             return base64.b64encode(path.read_bytes()).decode("ascii")
+        # The shortcut and its artwork are in place, so the installation is complete.
         if action == "ready":
             if local.get("steam_id") != request["appid"]:
                 raise ValueError("Steam shortcut changed. Refresh and retry.")

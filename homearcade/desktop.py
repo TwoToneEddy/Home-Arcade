@@ -1,18 +1,38 @@
-"""Native desktop library and pairing UI."""
+"""The desktop app: library window and pairing dialog, built with Qt.
 
+Qt widgets may only be used from the main thread. Slow work runs on a background thread and
+reports back through the signals in Events, which Qt delivers on the main thread.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection
 import io
 import os
 from pathlib import Path
 import shutil
 import sys
 import threading
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 import requests
 from filelock import Timeout
 from PIL import Image
-from PySide6.QtCore import QObject, QRect, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QModelIndex,
+    QObject,
+    QPersistentModelIndex,
+    QRect,
+    QSettings,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
+    QCloseEvent,
     QDesktopServices,
     QColor,
     QFont,
@@ -20,7 +40,9 @@ from PySide6.QtGui import (
     QIcon,
     QLinearGradient,
     QPainter,
+    QPaintEvent,
     QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,6 +63,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionViewItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -48,6 +71,11 @@ from PySide6.QtWidgets import (
 
 from .client import Client, HOME, settings
 from .common import atomic, discover, read_json, write_json
+from .models import Game, Report
+
+# What load_library returns: games by ID, install records by ID, cover images by ID,
+# whether the server is online, and a notice to show (or an empty string).
+LibraryData = tuple[dict[str, Game], dict[str, Any], dict[str, Path], bool, str]
 
 ASSETS = Path(__file__).with_name("static")
 DISPLAY = "Barlow Condensed"
@@ -75,14 +103,15 @@ QScrollBar::handle:vertical {background:#536764;border-radius:4px;min-height:28p
 """
 
 
-def label(text="", role=""):
+def label(text: str = "", role: str = "") -> QLabel:
+    """Create a plain-text label. role selects a style from the stylesheet."""
     widget = QLabel(text)
     widget.setObjectName(role)
     widget.setTextFormat(Qt.TextFormat.PlainText)
     return widget
 
 
-def button(text, callback, primary=False):
+def button(text: str, callback: Callable[[], object], primary: bool = False) -> QPushButton:
     widget = QPushButton(text)
     if primary:
         widget.setObjectName("primary")
@@ -90,7 +119,8 @@ def button(text, callback, primary=False):
     return widget
 
 
-def crop(painter, target, image):
+def crop(painter: QPainter, target: QRect, image: QPixmap) -> None:
+    """Draw an image so that it fills target, cropping the edges rather than stretching it."""
     if image.isNull():
         return
     source = image.rect()
@@ -104,19 +134,21 @@ def crop(painter, target, image):
 
 
 class Banner(QWidget):
-    def __init__(self):
+    """The artwork and heading at the top of the window."""
+
+    def __init__(self) -> None:
         super().__init__()
         self.art = QPixmap(str(ASSETS / "arcade.webp"))
         self.setMinimumHeight(165)
         self.title = "Game library"
         self.caption = ""
 
-    def resizeEvent(self, event):
+    def resizeEvent(self, event: QResizeEvent) -> None:
         if hasattr(self, "connect_button"):
             self.connect_button.move(26, max(82, self.height() // 2) + 56)
         super().resizeEvent(event)
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
         p = QPainter(self)
         crop(p, self.rect(), self.art)
         shade = QLinearGradient(0, 0, self.width() * 0.78, 0)
@@ -133,10 +165,12 @@ class Banner(QWidget):
 
 
 class Covers(QStyledItemDelegate):
-    def sizeHint(self, *_):
+    """Draws each game in the list as a card with its cover, name and status."""
+
+    def sizeHint(self, *_: Any) -> QSize:
         return QSize(166, 228)
 
-    def paint(self, p, opt, index):
+    def paint(self, p: QPainter, opt: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> None:
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         box = opt.rect.adjusted(3, 3, -8, -9)
@@ -149,6 +183,7 @@ class Covers(QStyledItemDelegate):
         if image.isNull():
             import zlib
 
+            # Without a cover, derive a color from the name so that each game keeps its own.
             hue = zlib.crc32(index.data().encode()) % 360
             tint = QLinearGradient(cover.topLeft(), cover.bottomRight())
             tint.setColorAt(0, QColor.fromHsl(hue, 80, 58))
@@ -184,6 +219,8 @@ class Covers(QStyledItemDelegate):
 
 
 class Events(QObject):
+    """Signals that carry results from background threads to the main thread."""
+
     success = Signal(object)
     failed = Signal(str)
     progress = Signal(str)
@@ -191,7 +228,9 @@ class Events(QObject):
 
 
 class Pair(QDialog):
-    def __init__(self, parent):
+    """The dialog for connecting to a server and changing settings."""
+
+    def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setWindowTitle("Connect to Home Arcade")
         self.setMinimumWidth(480)
@@ -208,12 +247,17 @@ class Pair(QDialog):
         )
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
-        self.fields = {}
+        self.fields: dict[str, QLineEdit] = {}
         self.config = settings()
         form = QFormLayout()
         layout.addLayout(form)
 
-        def field(key, title, choice=None):
+        def field(
+            key: str,
+            title: str,
+            choice: tuple[str, Callable[[], object]] | None = None,
+        ) -> None:
+            """Add a text field for a setting, with an optional button beside it."""
             row = QHBoxLayout()
             e = QLineEdit(self.config[key])
             self.fields[key] = e
@@ -256,7 +300,7 @@ class Pair(QDialog):
         if not self.fields["server"].text():
             QTimer.singleShot(0, self.find)
 
-    def browse(self, key):
+    def browse(self, key: str) -> None:
         if key == "proton":
             path = QFileDialog.getOpenFileName(self, "Choose Proton script")[0]
         else:
@@ -266,14 +310,15 @@ class Pair(QDialog):
         if path:
             self.fields[key].setText(path)
 
-    def task(self, fn, message):
+    def task(self, fn: Callable[[], object], message: str) -> None:
+        """Run fn on a background thread with the dialog disabled."""
         if self.working:
             return
         self.working = True
         self.setEnabled(False)
         self.info.setText(message)
 
-        def run():
+        def run() -> None:
             try:
                 self.events.success.emit(fn())
             except Exception as exc:
@@ -281,8 +326,8 @@ class Pair(QDialog):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def find(self):
-        def search():
+    def find(self) -> None:
+        def search() -> str:
             try:
                 return discover()
             except OSError:
@@ -292,7 +337,8 @@ class Pair(QDialog):
 
         self.task(search, "Looking for your server…")
 
-    def complete(self, result):
+    def complete(self, result: object) -> None:
+        """Handle a finished task: a URL from find, or None once the settings are saved."""
         self.working = False
         self.setEnabled(True)
         if isinstance(result, str):
@@ -301,12 +347,13 @@ class Pair(QDialog):
         else:
             self.accept()
 
-    def error(self, message):
+    def error(self, message: str) -> None:
         self.working = False
         self.setEnabled(True)
         self.info.setText(message)
 
-    def connect_server(self):
+    def connect_server(self) -> None:
+        """Check the fields, then test the connection before saving the settings."""
         values = {
             **self.config,
             **{k: f.text().strip() for k, f in self.fields.items()},
@@ -324,7 +371,7 @@ class Pair(QDialog):
         if values["account"] and not values["account"].isdigit():
             return self.error("Use the numeric Steam userdata folder name.")
 
-        def connect():
+        def connect() -> None:
             c = Client()
             c.config = values
             c.api("GET", "/api/games")
@@ -333,8 +380,11 @@ class Pair(QDialog):
         self.task(connect, "Checking your connection…")
 
 
-def load_library(report, sync=None):
-    """Load the catalog and sync saves for the given game IDs, or all if None."""
+def load_library(report: Report, sync: Collection[str] | None = None) -> LibraryData:
+    """Load the catalog and covers, using cached copies if the server is offline.
+
+    Also syncs saves for the given game IDs, or for every installed game if sync is None.
+    """
     c = Client()
     cache = HOME / "catalog.json"
     online = False
@@ -356,12 +406,14 @@ def load_library(report, sync=None):
                 pass
             except (OSError, requests.RequestException) as error:
                 notice = f"Save sync deferred · {error}"
+    # Start with installed games, so any removed from the server still appear.
     games = {k: v["game"] for k, v in installed.items()}
     games.update({g["id"]: g for g in catalog})
     images = {}
     for gid, g in games.items():
         if "cover" not in g["art"]:
             continue
+        # The revision in the name means that a new version fetches a new cover.
         path = c.state(gid) / ("cover-" + g["revision"] + ".png")
         if online and not path.exists():
             try:
@@ -381,19 +433,25 @@ def load_library(report, sync=None):
 
 
 class Library(QWidget):
-    def __init__(self):
+    """The main window.
+
+    Only one job runs at a time. Games added while one is running wait in a queue, and finish()
+    starts the next.
+    """
+
+    def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Home Arcade")
         self.resize(1040, 760)
         self.setMinimumSize(660, 540)
-        self.games = {}
-        self.installed = {}
-        self.images = {}
+        self.games: dict[str, Game] = {}
+        self.installed: dict[str, Any] = {}
+        self.images: dict[str, Path] = {}
         self.online = False
         self.busy = False
-        self.installing = None
-        self.queue = []
-        self.failures = []
+        self.installing: str | None = None
+        self.queue: list[str] = []
+        self.failures: list[str] = []
         self.events = Events(self)
         self.events.success.connect(self.loaded)
         self.events.failed.connect(self.failed)
@@ -491,30 +549,34 @@ class Library(QWidget):
         if settings()["key"]:
             QTimer.singleShot(0, lambda: self.job(load_library, "Loading library…"))
 
-    def show_download_percent(self, percent):
+    def show_download_percent(self, percent: int) -> None:
+        """Update the progress bar. A negative value hides it."""
         self.download_bar.setVisible(percent >= 0)
         if percent >= 0:
             self.download_bar.setValue(percent)
 
-    def show_status(self, text):
+    def show_status(self, text: str) -> None:
         self.status.setText(text)
         self.status.setVisible(bool(text))
 
-    def state_text(self, gid):
+    def state_text(self, gid: str) -> str:
+        """Describe whether a game is installed. Other methods also compare this text."""
         if gid not in self.installed:
             return "Available to install"
         if self.installed[gid]["game"]["revision"] != self.games[gid]["revision"]:
             return "Update available"
         return "Installed"
 
-    def card_text(self, gid):
+    def card_text(self, gid: str) -> str:
+        """Return the status for a game's card, including its place in the queue."""
         if gid == self.installing:
             return "Installing…"
         if gid in self.queue:
             return f"Queued · {self.queue.index(gid) + 1} of {len(self.queue)}"
         return self.state_text(gid)
 
-    def refresh_cards(self):
+    def refresh_cards(self) -> None:
+        """Update the status on each card without rebuilding the list."""
         for row in range(self.list.count()):
             item = self.list.item(row)
             gid = item.data(Qt.ItemDataRole.UserRole)
@@ -522,14 +584,17 @@ class Library(QWidget):
             item.setData(Qt.ItemDataRole.UserRole + 1, text)
             item.setToolTip(self.games[gid]["name"] + " · " + text)
 
-    def selected(self):
+    def selected(self) -> str | None:
+        """Return the ID of the selected game."""
         item = self.list.currentItem()
         return item.data(Qt.ItemDataRole.UserRole) if item else None
 
-    def populate(self, *_):
+    def populate(self, *_: Any) -> None:
+        """Rebuild the list using the current search and filter, keeping the selection."""
         config = settings()
         preferences = QSettings("Home Arcade", "Desktop")
         previous = self.selected()
+        # On the first load, restore the game selected last time, for the same server.
         if not previous and preferences.value("library/server") == config["server"] and preferences.value("library/account") == config.get("account", ""):
             previous = preferences.value("library/game")
         self.list.clear()
@@ -587,7 +652,8 @@ class Library(QWidget):
         self.show_status(self.status.text())
         self.detail()
 
-    def detail(self, *_):
+    def detail(self, *_: Any) -> None:
+        """Update the bar for the selected game, including what its button does."""
         gid = self.selected()
         paired = bool(settings()["key"])
         if gid:
@@ -637,14 +703,14 @@ class Library(QWidget):
         self.settings_button.setEnabled(not self.busy)
         self.refresh.setEnabled(not self.busy and paired)
 
-    def can_queue(self, gid):
+    def can_queue(self, gid: str) -> bool:
         return (
             self.online
             and gid != self.installing
             and self.state_text(gid) != "Installed"
         )
 
-    def toggle_queue(self, gid):
+    def toggle_queue(self, gid: str) -> None:
         if gid in self.queue:
             self.queue.remove(gid)
         elif self.can_queue(gid):
@@ -652,7 +718,7 @@ class Library(QWidget):
         self.refresh_cards()
         self.detail()
 
-    def finish(self, message):
+    def finish(self, message: str) -> None:
         """End the current job, then start the next queued install, if any."""
         self.download_bar.hide()
         self.busy = False
@@ -669,7 +735,8 @@ class Library(QWidget):
         self.detail()
         self.show_status(message)
 
-    def primary(self):
+    def primary(self) -> None:
+        """Handle the main button, whose action depends on the selected game."""
         gid = self.selected()
         if self.busy:
             if gid:
@@ -686,32 +753,34 @@ class Library(QWidget):
         else:
             self.act("Install")
 
-    def pair(self):
+    def pair(self) -> None:
         dialog = Pair(self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.job(load_library, "Loading library…")
 
-    def job(self, fn, message):
+    def job(self, fn: Callable[[Report], object], message: str) -> None:
+        """Run fn on a background thread. It must return the result of load_library."""
         if self.busy:
             return
         self.busy = True
         self.detail()
         self.show_status(message)
 
-        def run():
+        def run() -> None:
             try:
                 self.events.success.emit(fn(self.events.progress.emit))
             except Exception as e:
                 self.events.failed.emit(str(e) or type(e).__name__)
 
+        # Not a daemon thread, so Python waits for an install to finish instead of killing it.
         threading.Thread(target=run, daemon=False).start()
 
-    def loaded(self, result):
+    def loaded(self, result: LibraryData) -> None:
         self.games, self.installed, self.images, self.online, notice = result
         self.populate()
         self.finish(notice)
 
-    def failed(self, msg):
+    def failed(self, msg: str) -> None:
         if self.installing:
             # Keep the reason visible after later queued installs finish.
             name = self.games[self.installing]["name"]
@@ -719,10 +788,10 @@ class Library(QWidget):
             msg = ""
         self.finish(msg)
 
-    def install(self, gid, full=False):
+    def install(self, gid: str, full: bool = False) -> None:
         name = self.games[gid]["name"]
 
-        def run(report):
+        def run(report: Report) -> LibraryData:
             Client().install(
                 gid,
                 full,
@@ -735,7 +804,8 @@ class Library(QWidget):
         self.job(run, f"Installing {name}…")
         self.refresh_cards()
 
-    def act(self, action):
+    def act(self, action: str) -> None:
+        """Perform an action from the menu or main button on the selected game."""
         gid = self.selected()
         if not gid or self.busy:
             return
@@ -752,7 +822,7 @@ class Library(QWidget):
         ):
             return
 
-        def run(report):
+        def run(report: Report) -> LibraryData:
             c = Client()
             if action == "Play":
                 c.play(gid)
@@ -764,7 +834,8 @@ class Library(QWidget):
 
         self.job(run, action + "…")
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Refuse to close during a job. Otherwise remember the selected game."""
         if self.busy:
             self.show_status("Wait for the current operation to finish before closing.")
             event.ignore()
@@ -779,7 +850,8 @@ class Library(QWidget):
             event.accept()
 
 
-def integrate_appimage():
+def integrate_appimage() -> None:
+    """On Linux, copy the AppImage to a permanent place and add it to the application menu."""
     source = os.environ.get("APPIMAGE")
     if not source or not getattr(sys, "frozen", False):
         return
@@ -801,6 +873,7 @@ def integrate_appimage():
     os.environ["APPIMAGE"] = str(target)
     icon = target.parent / "homearcade.png"
     shutil.copyfile(ASSETS / "homearcade.png", icon)
+    # The desktop entry format has its own quoting rules for Exec lines.
     escaped = (
         str(target)
         .replace("\\", "\\\\")
@@ -818,7 +891,8 @@ def integrate_appimage():
     )
 
 
-def desktop():
+def desktop() -> None:
+    """Start the desktop app and run it until the window closes."""
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName("Home Arcade")

@@ -1,10 +1,14 @@
 """Steam store metadata and original Steam library artwork for the editor."""
 
+from __future__ import annotations
+
 import hashlib
 import html
 import io
 import json
 import re
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import requests
@@ -17,7 +21,8 @@ CDN = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps"
 SLOTS = ("cover", "banner", "logo", "icon")
 
 
-def search(term):
+def search(term: str) -> list[dict[str, Any]]:
+    """Search the Steam store by title, returning up to ten matches."""
     response = requests.get(
         "https://store.steampowered.com/api/storesearch/",
         params={"term": term, "l": "en", "cc": "US"},
@@ -31,7 +36,12 @@ def search(term):
     ][:10]
 
 
-def grid_match(game_id):
+def grid_match(game_id: int) -> list[dict[str, Any]]:
+    """Find the Steam release that a SteamGridDB game page belongs to.
+
+    This reads the page title, searches Steam for it, then keeps the result that SteamGridDB
+    itself links back to the same page.
+    """
     page = requests.get(f"{GRID}/game/{game_id}", timeout=8)
     page.raise_for_status()
     title = re.search(r"<title>(.*?) - SteamGridDB</title>", page.text, re.DOTALL)
@@ -50,7 +60,11 @@ def grid_match(game_id):
     )
 
 
-def download_image(url):
+def download_image(url: str) -> bytes:
+    """Download an image and return it as a PNG of at most 2048 pixels per side.
+
+    Size limits protect the server from oversized or malicious images.
+    """
     with requests.get(url, timeout=8, stream=True) as response:
         response.raise_for_status()
         data = io.BytesIO()
@@ -87,7 +101,11 @@ def download_image(url):
     return output.getvalue()
 
 
-def import_game(appid, cache):
+def import_game(appid: int, cache: Path) -> dict[str, Any]:
+    """Fetch a game's title, description and artwork from Steam into the cache.
+
+    Artwork that can't be downloaded is skipped. Files are named after their checksums.
+    """
     payload = {
         "ids": [{"appid": appid}],
         "context": {"language": "english", "country_code": "US"},
@@ -105,6 +123,7 @@ def import_game(appid, cache):
     item = items[0]
     assets = item.get("assets", {})
     base = f"{CDN}/{appid}/"
+    # Not every game has every asset, so fall back to a similar one or the usual filename.
     urls = {
         "cover": base
         + (
