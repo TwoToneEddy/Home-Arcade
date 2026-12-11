@@ -531,7 +531,7 @@ def load_library(report: Report, sync: Collection[str] | None = None) -> Library
     for file in (HOME / "games").glob("*/installed.json"):
         gid = file.parent.name
         if os.name == "nt" and read_json(file).get("shortcut_format") != steam.SHORTCUT_FORMAT:
-            # Shortcuts from before v0.1.25 start the game directly, which skips save sync.
+            # Shortcuts from before v0.1.26 start the game directly, which skips save sync.
             try:
                 c.repair_shortcut(gid)
             except Timeout:

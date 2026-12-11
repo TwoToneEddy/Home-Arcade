@@ -157,7 +157,7 @@ Both desktop clients install the published portrait cover, hero banner, logo and
 
 Home Arcade normally detects Steam. If several accounts share the machine, open **Steam settings** in the connection dialog, check that **Steam folder** contains `userdata`, and set **Account number** to the numeric folder for your account.
 
-On Windows, the shortcut's **Target** is Home Arcade, which syncs saves and then starts the game. Earlier versions targeted the game itself, so Steam could start it without syncing. v0.1.25 replaces those shortcuts when it opens with Steam fully closed, and keeps their artwork. On Bazzite, **Target** is the installed executable so that Steam can apply Proton. **Start in** is the executable's folder on both.
+On Windows, the shortcut's **Target** is Home Arcade, which syncs saves and then starts the game. Earlier versions targeted the game itself, so Steam could start it without syncing. v0.1.26 replaces those shortcuts when it opens with Steam fully closed, and keeps their artwork. On Bazzite, **Target** is the installed executable so that Steam can apply Proton. **Start in** is the executable's folder on both.
 
 Launch that shortcut to sync the game's configured save directories before and after play. Windows uses the account's Windows folders. Bazzite uses the game's Proton prefix. See [Saves and recovery](#saves-and-recovery) for supported locations and how to check save history.
 
@@ -186,11 +186,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.25` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.26` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.25
-git push origin v0.1.25
+git tag v0.1.26
+git push origin v0.1.26
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
@@ -216,7 +216,7 @@ In the desktop apps, select an installed game and choose **Manage → Save folde
 
 The choice is stored on the server as one of the locations above, so every device uses its own copy of the same folder, including inside a Proton prefix. Other devices pick it up on their next sync without a game update. Folders that other devices can't match, such as `D:\Saves`, are refused. Choose the folder that holds only the game's saves, as settings and logs beside them would sync too.
 
-If another device already has different saves in that folder, they are kept in **Save history** as a conflict copy and replaced by the server's. The server and clients both need v0.1.25 or later.
+If another device already has different saves in that folder, they are kept in **Save history** as a conflict copy and replaced by the server's. The server and clients both need v0.1.26 or later.
 
 ### Save sync indicator
 
