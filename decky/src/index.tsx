@@ -1,9 +1,10 @@
-import { callable, definePlugin, getExternalResourceURL } from "@decky/api";
+import { callable, definePlugin, FileSelectionType, getExternalResourceURL, openFilePicker } from "@decky/api";
 import { ButtonItem, Navigation, PanelSection, PanelSectionRow, TextField } from "@decky/ui";
 import { Fragment, useEffect, useRef, useState } from "react";
 
 type SyncStatus = {level: "green" | "amber" | "red" | "off"; text: string};
-type Game = {sync?: SyncStatus; revision: string; hasCover?: boolean; path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
+type SaveFolder = {gid: string; path: string; count: number; size: number; error?: string};
+type Game = {customSaves?: boolean; sync?: SyncStatus; revision: string; hasCover?: boolean; path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
 type Library = {sync: SyncStatus; pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
@@ -120,7 +121,9 @@ function finish(job: Job) {
   return finishing;
 }
 
-// The Quick Access panel unmounts when the sidebar closes.
+// The Quick Access panel unmounts when the sidebar closes, as it can for the folder picker.
+// So the chosen folder is kept here, and poll() shows it in whichever panel is open.
+let chosenFolder: SaveFolder | null = null;
 const lastGame = new Map<string, string>();
 function libraryKey(server: string) {
   return JSON.stringify([account(), server]);
@@ -162,6 +165,8 @@ function Panel() {
   const [scanning,setScanning] = useState(false);
   const [pairing,setPairing] = useState(false);
   const [confirm,setConfirm] = useState(false);
+  const [saveFolder,setSaveFolder] = useState<SaveFolder|null>(chosenFolder);
+  const keepFolder = (folder: SaveFolder | null) => { chosenFolder = folder; setSaveFolder(folder); };
   const [busy,setBusy] = useState(false);
   const [job,setJob] = useState<Job|null>(null);
   const [message,setMessage] = useState("");
@@ -190,6 +195,7 @@ function Panel() {
         const current=await status();
         if (!active) return;
         setJob(current);
+        setSaveFolder(chosenFolder);
         if (initial && current) select(current.gid);
         if (current && current.state !== "working") {
           try { await finish(current); if(active) setMessage(current.action === "uninstall" ? "Game removed from Steam." : "Ready in your Steam library."); }
@@ -307,10 +313,34 @@ function Panel() {
           lastGame.set(libraryKey(lib.server), game.id);
           select(game.id);
           setConfirm(false);
+          keepFolder(null);
         }}><GameRow game={game} server={lib.server} online={lib.online} selected={game.id === gid}/></ButtonItem></PanelSectionRow>
         {game.id === gid && <>
           <PanelSectionRow><div className="ha-library-path"><small>{game.installed ? "Installed in" : "Install location"}</small><br/>{game.path}</div></PanelSectionRow>
           {game.sync && <PanelSectionRow><SyncLight status={{...game.sync,text:"Saves: " + game.sync.text}}/></PanelSectionRow>}
+          {game.installed && btn("Sync saves now",async()=>{
+            try { await rpc("sync",{gid}); } finally { await refresh(); }
+          },!lib.online)}
+          {game.installed && !saveFolder && btn("Choose save folder",async()=>{
+            lastGame.set(libraryKey(lib.server),gid);
+            const from = await rpc<string>("save_start",{gid});
+            let path: string;
+            // The picker rejects when it is closed without a choice.
+            try { path = (await openFilePicker(FileSelectionType.FOLDER,from,false,true,undefined,undefined,true)).path; }
+            catch { return; }
+            try { keepFolder({gid,path,...await rpc<{count:number;size:number}>("save_folder",{gid,path})}); }
+            catch(error) { keepFolder({gid,path,count:0,size:0,error:String(error)}); }
+          },!lib.online)}
+          {saveFolder?.gid === gid && <>
+            <PanelSectionRow><div className="ha-library-path">{saveFolder.error || <>Sync {saveFolder.path} on every device? It holds {saveFolder.count} {saveFolder.count === 1 ? "file" : "files"}, {(saveFolder.size / 1e6).toFixed(1)} MB. Choose the folder that holds only this game's saves.</>}</div></PanelSectionRow>
+            {!saveFolder.error && btn("Use this save folder",async()=>{
+              try { await rpc("set_save_folder",{gid,path:saveFolder.path}); keepFolder(null); } finally { await refresh(); }
+            },!lib.online)}
+            {btn("Cancel",async()=>keepFolder(null))}
+          </>}
+          {game.installed && game.customSaves && btn("Detect save folders automatically",async()=>{
+            try { await rpc("set_save_folder",{gid,path:null}); } finally { await refresh(); }
+          },!lib.online)}
           {!game.installed && btn("Install game",()=>begin("install"),!lib.online)}
           {game.update && btn("Install update",()=>begin("update"),!lib.online)}
           {game.installed && (game.pending || !game.appid ?

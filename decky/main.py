@@ -130,6 +130,10 @@ class Plugin:
             "grid_image",
             "ready",
             "removed",
+            "sync",
+            "save_start",
+            "save_folder",
+            "set_save_folder",
         }:
             raise ValueError("Unknown Home Arcade request")
         return await self._invoke(payload)

@@ -35,7 +35,7 @@ from filelock import FileLock, Timeout
 from . import runtimes, steam
 from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, digest, discover, inside, read_json, write_json
 from .models import Config, Progress, Report
-from .sync import directories, record_launch, synchronize
+from .sync import MAX_UNPACKED, check_rule, directories, measure, record_launch, synchronize
 
 # One file to fetch: manifest name, destination, size and SHA-256.
 Download = tuple[str, Path, int, str]
@@ -506,7 +506,7 @@ class Client:
                         record["steam_id"] = old["steam_id"]
                 else:
                     steam.shortcut(self.config, game, dest)
-                    record["shortcut_format"] = 2
+                    record["shortcut_format"] = steam.SHORTCUT_FORMAT
                 write_json(state / "installed.json", record)
             # Restores the old version after a failure, or removes its backup after a success.
             finally:
@@ -520,7 +520,49 @@ class Client:
             self.recover(state)
             local = read_json(state / "installed.json")
             if local:
-                synchronize(self.api, state, Path(local["path"]), local["game"])
+                self.sync_installed(state, local)
+
+    def sync_installed(self, state: Path, local: dict[str, Any]) -> None:
+        """Sync an installed game, then pick up any change to its save rules from the server.
+
+        Save rules apply without publishing a new version. The caller holds the operation lock.
+        """
+        game, dest = local["game"], Path(local["path"])
+        synchronize(self.api, state, dest, game)
+        try:
+            rules = self.api("GET", f"/api/{game['id']}/saves").json()
+        except requests.HTTPError as error:
+            # The server is older than this feature, or the game has left its library.
+            if error.response is not None and error.response.status_code == 404:
+                return
+            raise
+        if rules != game["saves"]:
+            game["saves"] = [check_rule(rule) for rule in rules]
+            write_json(state / "installed.json", local)
+            synchronize(self.api, state, dest, game)
+
+    def set_saves(self, gid: str, rules: list[str]) -> None:
+        """Change a game's save rules for every device, then sync. No rules means automatic."""
+        state = self.state(gid)
+        with FileLock(state / "operation.lock", timeout=0):
+            self.recover(state)
+            local = read_json(state / "installed.json")
+            if not local:
+                raise ValueError("Install the game first.")
+            for root in directories(
+                {**local["game"], "saves": rules}, state, Path(local["path"])
+            ).values():
+                if measure(root)[1] > MAX_UNPACKED:
+                    raise ValueError(f"{root} is too large to sync. Choose a smaller save folder.")
+            try:
+                self.api("POST", f"/api/{gid}/saves", json=rules)
+            except requests.HTTPError as error:
+                if error.response is not None and error.response.status_code in (404, 405):
+                    raise ValueError(
+                        "Update the Home Arcade server to choose save folders from here."
+                    ) from error
+                raise
+            self.sync_installed(state, local)
 
     def uninstall(self, gid: str, *, live_steam: bool = False) -> None:
         """Sync saves, then remove a game and its shortcut.
@@ -568,7 +610,7 @@ class Client:
             if not local:
                 raise ValueError("Install the game first.")
             steam.shortcut(self.config, local["game"], Path(local["path"]))
-            local.update(shortcut_format=2, steam_pending=False)
+            local.update(shortcut_format=steam.SHORTCUT_FORMAT, steam_pending=False)
             write_json(state / "installed.json", local)
 
     def play(self, gid: str, steam_command: list[str] | None = None) -> int:
@@ -588,9 +630,9 @@ class Client:
             def attempt() -> bool:
                 """Try to sync saves, and return whether it worked."""
                 try:
-                    synchronize(self.api, state, dest, game)
+                    self.sync_installed(state, local)
                     return True
-                except (requests.RequestException, OSError) as e:
+                except (requests.RequestException, OSError, ValueError) as e:
                     print(f"Save sync deferred: {e}", file=sys.stderr)
                     return False
 

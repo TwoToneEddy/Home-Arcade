@@ -288,6 +288,77 @@ class LibraryWorkflow(unittest.TestCase):
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
 
+    def test_choose_save_folder(self):
+        from homearcade.sync import anchors, locations, rule_for
+
+        game = {"name": "Cronos: The New Dawn", "saves": [], "exe": "bin/Cronos-Win64-Shipping.exe"}
+        self.assertIn("LOCALAPPDATA/Cronos/Saved/SaveGames", locations(game))
+
+        self.install()
+        installed = self.state / "installed.json"
+        revision = read_json(installed)["game"]["revision"]
+        roots = anchors(self.state, self.dest)
+        roots["LOCALLOW"] = self.root / "LocalLow"
+        chosen = roots["LOCALLOW"] / "Studio/Game"
+        with patch("homearcade.sync.anchors", return_value=roots):
+            self.assertEqual(rule_for(chosen, self.state, self.dest), "LOCALLOW/Studio/Game")
+            self.assertEqual(rule_for(self.dest / "Data", self.state, self.dest), "GAME/Data")
+            with self.assertRaisesRegex(ValueError, "shared by many"):
+                rule_for(roots["LOCALLOW"], self.state, self.dest)
+            with self.assertRaisesRegex(ValueError, "Other devices"):
+                rule_for(self.root, self.state, self.dest)
+        for bad in (["NOWHERE/x"], ["GAME/../x"], ["GAME"], [5], "GAME/x"):
+            with self.assertRaises(requests.HTTPError):
+                self.c.api("POST", f"/api/{self.gid}/saves", json=bad)
+
+        # Another device synced under the old rules, and has its own file in the new folder.
+        first, second = self.dest / "Progress/slot", self.dest / "Saves/old"
+        for path in (first, second):
+            path.parent.mkdir()
+        first.write_bytes(b"first device")
+        second.write_bytes(b"under the old rule")
+        self.c.sync(self.gid)
+        before = (self.state / "sync.json").read_bytes()
+        self.c.set_saves(self.gid, ["GAME/Saves", "GAME/Progress"])
+        game = read_json(installed)["game"]
+        self.assertEqual(game["saves"], ["GAME/Saves", "GAME/Progress"])
+        # No update is offered, as the game files are the same.
+        self.assertEqual(game["revision"], revision)
+        self.assertEqual(self.c.api("GET", "/api/games").json()[0]["revision"], revision)
+        head = self.c.api("GET", f"/api/{self.gid}/head").json()
+
+        def as_second_device(content):
+            local = read_json(installed)
+            local["game"]["saves"] = ["GAME/Saves"]
+            client.write_json(installed, local)
+            (self.state / "sync.json").write_bytes(before)
+            first.unlink(missing_ok=True)
+            if content:
+                first.write_bytes(content)
+            self.c.sync(self.gid)
+            self.assertEqual(first.read_bytes(), b"first device")
+            self.assertEqual(second.read_bytes(), b"under the old rule")
+            self.assertEqual(self.c.api("GET", f"/api/{self.gid}/head").json(), head)
+            return "conflict" in read_json(self.state / "sync.json")
+
+        self.assertFalse(as_second_device(None))
+        self.assertTrue(as_second_device(b"second device"))
+
+        # A snapshot from a client that doesn't know the rule must not delete its saves.
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("GAME/Saves/old", b"newer")
+        self.c.api("POST", f"/api/{self.gid}/snapshot", params={"parent": head}, data=buf.getvalue())
+        self.c.sync(self.gid)
+        self.assertEqual(first.read_bytes(), b"first device")
+        self.assertEqual(second.read_bytes(), b"newer")
+
+        # Narrowing the rules leaves files on this device and uploads nothing.
+        head = self.c.api("GET", f"/api/{self.gid}/head").json()
+        self.c.set_saves(self.gid, ["GAME/Progress"])
+        self.assertTrue(second.exists())
+        self.assertEqual(self.c.api("GET", f"/api/{self.gid}/head").json(), head)
+
     def test_sync_status(self):
         from homearcade.sync import record_launch, sync_status, sync_summary
 
@@ -629,13 +700,21 @@ class LibraryWorkflow(unittest.TestCase):
                 if "homearcade-" + game["id"] in e["tags"].values()
             )
             exe = Path(entry["Exe"].strip('"'))
-            self.assertEqual(exe.read_bytes(), b"game")
-            self.assertTrue(exe.parent.samefile(entry["StartDir"].strip('"')))
-            self.assertTrue(
-                entry["LaunchOptions"].endswith(
-                    " steam-play " + game["id"] + " %command%"
+            installed = Path(entry["StartDir"].strip('"')) / Path(program).name
+            self.assertEqual(installed.read_bytes(), b"game")
+            if os.name == "nt":
+                # Steam starts Home Arcade, which starts the game.
+                self.assertTrue(exe.name.startswith("python"))
+                self.assertEqual(
+                    entry["LaunchOptions"], "-m homearcade.client play " + game["id"]
                 )
-            )
+            else:
+                self.assertTrue(exe.samefile(installed))
+                self.assertTrue(
+                    entry["LaunchOptions"].endswith(
+                        " steam-play " + game["id"] + " %command%"
+                    )
+                )
             old_id = entry["appid"]
             entry.update(
                 Exe='"HomeArcade.AppImage"', LaunchOptions="play " + game["id"]
@@ -804,12 +883,13 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertEqual(call("catalog")["sync"]["level"], "amber")
             self.assertTrue(self.dest.samefile(entry["path"]))
             self.assertTrue(self.dest.samefile(call("shortcut")["directory"]))
-            self.assertTrue((self.dest / "Game.exe").samefile(call("shortcut")["exe"]))
-            self.assertTrue(
-                call("shortcut")["options"].endswith(
-                    " steam-play " + gid + " %command%"
+            if os.name != "nt":  # Decky only runs on Linux.
+                self.assertTrue((self.dest / "Game.exe").samefile(call("shortcut")["exe"]))
+                self.assertTrue(
+                    call("shortcut")["options"].endswith(
+                        " steam-play " + gid + " %command%"
+                    )
                 )
-            )
             appid = 0x99001234
             art = call("attach", appid=appid)
             self.assertTrue(Path(art["icon"]).is_file())
@@ -825,6 +905,20 @@ class LibraryWorkflow(unittest.TestCase):
             ) as cover:
                 self.assertEqual(cover.convert("RGB").getpixel((0, 0)), (255, 127, 80))
             call("ready", appid=appid)
+            progress = self.dest / "Progress"
+            progress.mkdir()
+            (progress / "slot").write_bytes(b"saved")
+            self.assertTrue(Path(call("save_start")).is_dir())
+            self.assertEqual(
+                call("save_folder", path=str(progress)), {"count": 1, "size": 5}
+            )
+            call("set_save_folder", path=str(progress))
+            entry = call("catalog")["games"][0]
+            self.assertEqual(entry["sync"]["level"], "green")
+            self.assertTrue(entry["customSaves"])
+            call("set_save_folder", path=None)
+            self.assertFalse(call("catalog")["games"][0]["customSaves"])
+            self.assertTrue(call("sync"))
             self.form["version"] = "2"
             self.admin.post("/edit/" + gid, data=self.form)
             self.assertTrue(call("catalog")["games"][0]["update"])

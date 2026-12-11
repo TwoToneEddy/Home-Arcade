@@ -1,5 +1,7 @@
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -90,3 +92,36 @@ class InstallQueue(unittest.TestCase):
         self.assertEqual(self.window.sync_light.toolTip(), "a: Detail")
         self.window.list.setCurrentRow(1)
         self.assertTrue(self.window.save_row.isHidden())
+
+
+class SaveFolders(unittest.TestCase):
+    def test_choose_and_reset(self):
+        self.app = QApplication.instance() or QApplication([])
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        install = Path(temp.name).resolve() / "game"
+        for folder in ("Saves", "Progress"):
+            (install / folder).mkdir(parents=True)
+            (install / folder / "slot").write_bytes(b"save")
+        game = {"name": "Game", "saves": [], "exe": "Game.exe"}
+        dialog = desktop.SaveFolders(
+            None, Path(temp.name) / "state", {"game": game, "path": str(install)}
+        )
+        self.addCleanup(dialog.deleteLater)
+        self.assertIn("automatically", dialog.info.text())
+        self.assertEqual(dialog.list.count(), 1)
+        self.assertFalse(dialog.save.isEnabled())
+        # Adding a folder keeps the one that was already being synced.
+        dialog.add(install / "Progress")
+        self.assertEqual(dialog.rules, ["GAME/Saves", "GAME/Progress"])
+        self.assertTrue(dialog.save.isEnabled())
+        with patch.object(desktop.QMessageBox, "warning") as warning:
+            dialog.add(Path(temp.name))
+        warning.assert_called_once()
+        self.assertEqual(len(dialog.rules), 2)
+        dialog.list.setCurrentRow(0)
+        dialog.remove_button.click()
+        self.assertEqual(dialog.rules, ["GAME/Progress"])
+        dialog.auto_button.click()
+        self.assertEqual(dialog.rules, [])
+        self.assertFalse(dialog.save.isEnabled())

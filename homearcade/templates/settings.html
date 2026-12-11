@@ -8,6 +8,18 @@
 <form method="post" class="settings-actions"><input type="hidden" name="csrf" value="{{session.csrf}}"><input type="hidden" name="tag" value="{{tag or ''}}">
 <button class="secondary" name="action" value="check">Check for updates</button>{% if newer and active and job.phase not in ['queued','working'] %}<button name="action" value="install">Install {{tag}}</button>{% endif %}</form>
 {% if job.phase in ['queued','working'] %}<p>The server may briefly disconnect. This page will reconnect automatically.</p><script defer src="/static/update-status.js"></script>{% endif %}</section>
+<section class="panel" id="drive"><h2>Google Drive backup</h2>
+{% for message in get_flashed_messages(category_filter=['drive']) %}<p class="error" role="alert">{{message}}</p>{% endfor %}
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{session.csrf}}">{% endmacro %}
+{% macro client() %}<label>Client ID<input name="client_id" required autocomplete="off"></label><label>Client secret<input name="client_secret" type="password" required autocomplete="off"></label>{% endmacro %}
+{% if drive.pending %}<p role="status">Open <a href="{{drive.pending.url}}" target="_blank" rel="noopener">{{drive.pending.url}}</a> on any device, sign in to Google and enter this code:</p><p><code>{{drive.pending.code}}</code></p><p>This page updates once you have approved it.</p>
+<form method="post" action="/settings/drive" class="settings-actions">{{csrf()}}<button class="secondary" name="action" value="cancel">Cancel</button></form><script defer src="/static/update-status.js"></script>
+{% elif drive.connected %}<p role="status"><span class="light {{drive.level}}" aria-hidden="true"></span>{% if drive.error %}Backup failed · {{drive.error}}{% elif drive.waiting %}{{drive.waiting}} {{'save' if drive.waiting==1 else 'saves'}} waiting to upload{% else %}All saves backed up{% endif %}{% if drive.last %} · Last upload {{drive.last}}{% endif %}</p>
+<p>New saves are copied to <strong>Home Arcade saves</strong> in your Drive. Nothing in Drive is changed or deleted.</p>
+<form method="post" action="/settings/drive" class="settings-actions">{{csrf()}}<button class="secondary" name="action" value="retry">Back up now</button>{% if drive.error %}<button name="action" value="connect">Connect again</button>{% endif %}<button class="secondary" name="action" value="disconnect">Disconnect</button></form>
+{% else %}<p>Keep a copy of every save in your own Google Drive. Home Arcade can only see the files it creates there. <a href="https://github.com/TwoToneEddy/Home-Arcade#google-drive-backup">Setup instructions</a></p>{% if drive.error %}<p class="error" role="alert">{{drive.error}}</p>{% endif %}
+{% if drive.configured %}<form method="post" action="/settings/drive" class="settings-actions">{{csrf()}}<button name="action" value="connect">Connect Google Drive</button></form><details><summary>Use a different Google client</summary><form method="post" action="/settings/drive">{{csrf()}}{{client()}}<button name="action" value="connect">Connect</button></form></details>
+{% else %}<form method="post" action="/settings/drive">{{csrf()}}{{client()}}<button name="action" value="connect">Connect Google Drive</button></form>{% endif %}{% endif %}</section>
 <section class="panel"><h2>Library metadata</h2><p>Download the published game entries, launch settings, save rules, artwork paths and file checksums.</p>
 <a class="button secondary" href="{{url_for('export_catalog')}}">Export catalog as JSON</a></section>
 <section class="panel"><h2>Client pairing</h2><details><summary>Show pairing key</summary><code>{{pairing}}</code></details></section>

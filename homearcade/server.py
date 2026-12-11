@@ -49,8 +49,10 @@ from waitress import serve
 
 from . import archives, metadata, runtimes, updates
 from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, advertise, digest, inside, relative
+from .drive import Drive, DriveError
 from .models import Game, Manifest
 from .pairing import Pairing
+from .sync import MAX_UNPACKED, check_rule
 
 
 def disk_size(size: int) -> str:
@@ -165,6 +167,8 @@ def create_app(
 
     pairing = Pairing(db)
     app.register_blueprint(pairing.routes())
+    # main() starts its background thread.
+    drive = app.extensions["drive"] = Drive(db, saves)
 
     def rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         """Run a query on its own connection and return every row as a dict."""
@@ -258,7 +262,29 @@ def create_app(
             error=error,
             pairing=token,
             requests=pairing.pending(),
+            drive=drive.status(),
         )
+
+    @app.post("/settings/drive")
+    def drive_settings() -> ResponseReturnValue:
+        """Connect or disconnect the Google Drive backup, or try it again now."""
+        action = request.form.get("action")
+        try:
+            if action == "connect":
+                drive.connect(
+                    request.form.get("client_id", ""), request.form.get("client_secret", "")
+                )
+            elif action == "cancel":
+                drive.cancel()
+            elif action == "disconnect":
+                drive.disconnect()
+            elif action == "retry":
+                drive.notify()
+            else:
+                abort(400)
+        except DriveError as error:
+            flash(str(error), "drive")
+        return redirect("/settings#drive")
 
     def catalog() -> list[Game]:
         return [
@@ -611,17 +637,7 @@ def create_app(
                     ):
                         raise ValueError("Invalid prerequisite arguments")
                 for rule in g["saves"]:
-                    anchor, sub = rule.split("/", 1)
-                    if anchor not in (
-                        "GAME",
-                        "DOCUMENTS",
-                        "SAVEDGAMES",
-                        "PUBLICDOCUMENTS",
-                        "LOCALAPPDATA",
-                        "APPDATA",
-                    ):
-                        raise ValueError("Unknown save location")
-                    relative(sub)
+                    check_rule(rule)
                 if files is None:
                     files = folder_manifest(destination)
                 if runtime != "windows":
@@ -764,6 +780,34 @@ def create_app(
             abort(404)
         return send_file(path, conditional=True)
 
+    @app.route("/api/<gid>/saves", methods=["GET", "POST"])
+    def save_rules(gid: str) -> ResponseReturnValue:
+        """Return a game's save rules, or replace them with ones chosen on a client.
+
+        This keeps the game's revision, so it doesn't make clients check every game file.
+        """
+        if request.method == "GET":
+            return jsonify(game(gid)["saves"])
+        rules = request.get_json()
+        if not isinstance(rules, list) or len(rules) > 32:
+            abort(400)
+        try:
+            for rule in rules:
+                check_rule(rule)
+        except ValueError as error:
+            abort(400, str(error))
+        with closing(sqlite3.connect(db)) as con, con:
+            # Take the write lock now, so this can't undo a version published meanwhile.
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT data FROM games WHERE id=?", (gid,)).fetchone()
+            if not row:
+                abort(404)
+            con.execute(
+                "UPDATE games SET data=? WHERE id=?",
+                (json.dumps({**json.loads(row[0]), "saves": rules}), gid),
+            )
+        return jsonify(rules)
+
     @app.get("/api/<gid>/head")
     def head(gid: str) -> ResponseReturnValue:
         """Return the revision of the game's current save, or 0 if it has none."""
@@ -795,7 +839,7 @@ def create_app(
                     out.write(block)
             with zipfile.ZipFile(tmp) as z:
                 # Check the unpacked size, the names and every entry before accepting the ZIP.
-                if sum(i.file_size for i in z.infolist()) > 2 * 1024**3:
+                if sum(i.file_size for i in z.infolist()) > MAX_UNPACKED:
                     abort(413)
                 for i in z.infolist():
                     relative(i.filename)
@@ -829,6 +873,7 @@ def create_app(
             ).lastrowid
             if not conflict:
                 con.execute("REPLACE INTO heads VALUES(?,?)", (gid, rev))
+        drive.notify()
         return jsonify(id=rev, conflict=conflict)
 
     @app.get("/history/<gid>/<int:rev>")
@@ -854,6 +899,7 @@ def create_app(
             if not cur.rowcount:
                 abort(404)
             con.execute("REPLACE INTO heads VALUES(?,?)", (gid, cur.lastrowid))
+        drive.notify()
         return redirect(url_for("edit", gid=gid))
 
     return app
@@ -881,6 +927,7 @@ def main() -> None:
         key.read_text().strip(),
         os.getenv("HOMEARCADE_IMPORTS"),
     )
+    app.extensions["drive"].start()
     advertise(args.port)
     serve(app, host=args.bind, port=args.port, max_request_body_size=512 * 1024**2)
 

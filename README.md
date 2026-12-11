@@ -157,7 +157,9 @@ Both desktop clients install the published portrait cover, hero banner, logo and
 
 Home Arcade normally detects Steam. If several accounts share the machine, open **Steam settings** in the connection dialog, check that **Steam folder** contains `userdata`, and set **Account number** to the numeric folder for your account.
 
-For Windows games on either desktop, the shortcut's **Target** is the installed executable and **Start in** is its parent folder. Launch that shortcut to sync the game's configured save directories before and after play. Windows uses the account's Windows folders. Bazzite uses the game's Proton prefix. See [Saves and recovery](#saves-and-recovery) for supported locations and how to check save history.
+On Windows, the shortcut's **Target** is Home Arcade, which syncs saves and then starts the game. Earlier versions targeted the game itself, so Steam could start it without syncing. v0.1.25 replaces those shortcuts when it opens with Steam fully closed, and keeps their artwork. On Bazzite, **Target** is the installed executable so that Steam can apply Proton. **Start in** is the executable's folder on both.
+
+Launch that shortcut to sync the game's configured save directories before and after play. Windows uses the account's Windows folders. Bazzite uses the game's Proton prefix. See [Saves and recovery](#saves-and-recovery) for supported locations and how to check save history.
 
 Exit Steam completely before installing, patching, repairing or uninstalling games with either desktop client. The Decky plugin applies shortcut and artwork changes while Steam is running.
 
@@ -195,20 +197,30 @@ For subsequent releases, commit the new `project.version` first and use the matc
 
 ## Saves and recovery
 
-Automatic detection checks `GAME/Saves`, `GAME/SaveGames`, `DOCUMENTS/My Games/<title>`, `SAVEDGAMES/<title>` and `LOCALAPPDATA/<title>/Saved/SaveGames`. For Windows games with a Steam app ID, it also checks `PUBLICDOCUMENTS/Steam/RUNE/<appid>/remote`. The client uses the published Steam match or a numeric `steam_appid.txt` beside the executable or in the game folder. Public Documents maps to the shared Windows folder or to the game’s own Proton prefix on Bazzite and Decky. Leave the save rules blank for automatic detection. For another layout, enter game-specific **directories** in the management UI, one per line. For example,
+Automatic detection checks `GAME/Saves`, `GAME/SaveGames`, `DOCUMENTS/My Games/<title>`, `SAVEDGAMES/<title>` and `LOCALAPPDATA/<title>/Saved/SaveGames`. It also tries the executable's name in that last location, such as `LOCALAPPDATA/Cronos/Saved/SaveGames` for `Cronos.exe`. For Windows games with a Steam app ID, it also checks `PUBLICDOCUMENTS/Steam/RUNE/<appid>/remote`. The client uses the published Steam match or a numeric `steam_appid.txt` beside the executable or in the game folder. Public Documents maps to the shared Windows folder or to the game’s own Proton prefix on Bazzite and Decky. Leave the save rules blank for automatic detection. For another layout, enter game-specific **directories** in the management UI, one per line. For example,
 
 ```text
 DOCUMENTS/My Games/Orbit/Profiles
 APPDATA/Orbit/Save
 ```
 
+Lines can start with `GAME`, `DOCUMENTS`, `PUBLICDOCUMENTS`, `SAVEDGAMES`, `LOCALAPPDATA`, `LOCALLOW`, `APPDATA` or `PROGRAMDATA`.
+
 The client maps these names to Windows user folders or their counterparts under the game's Proton prefix. `GAME` refers to the installation directory. Configure directories containing only the game's save data. Use consistent rules across devices.
 
 The launcher syncs before starting and after exiting. Offline changes are queued on disk. After an offline exit a background worker retries every 30 seconds. Opening the client, refreshing or launching again also retries. If another client advanced the server revision, the server retains the upload as a conflict copy and the client fetches the current save. Open the game's **Save history** and choose **Restore** to make an earlier copy current. Clients receive the restored copy on their next sync.
 
+### Choose save folders on a client
+
+In the desktop apps, select an installed game and choose **Manage → Save folders…** to see where its saves are. **Add folder…** lets you browse to the right one, and **Detect automatically** goes back to automatic detection. In Decky, use **Choose save folder**.
+
+The choice is stored on the server as one of the locations above, so every device uses its own copy of the same folder, including inside a Proton prefix. Other devices pick it up on their next sync without a game update. Folders that other devices can't match, such as `D:\Saves`, are refused. Choose the folder that holds only the game's saves, as settings and logs beside them would sync too.
+
+If another device already has different saves in that folder, they are kept in **Save history** as a conflict copy and replaced by the server's. The server and clients both need v0.1.25 or later.
+
 ### Save sync indicator
 
-The desktop apps show an overall light beside **Refresh**, and a line for the selected game. Hover over the overall light to see every installed game. The Decky panel shows the same information each time it opens or you choose **Refresh library**.
+The desktop apps show an overall light beside **Refresh**, and a line for the selected game. Hover over the overall light to see every installed game. **Sync now** syncs the selected game, and **Refresh** syncs all of them. The Decky panel shows the same information each time it opens or you choose **Refresh library**, and has **Sync saves now** for the selected game.
 
 | Light | Meaning |
 | --- | --- |
@@ -226,6 +238,24 @@ Uninstall syncs configured saves before removing the Steam shortcut. If the serv
 On the first sync after a reinstall, a surviving local save is uploaded before the current server snapshot is applied. If the server already has a revision, the local upload is kept in **Save history** as a conflict copy. Select **Restore** there to make that version current.
 
 Server state lives in `/var/lib/homearcade` with the supplied service. Stop the service before copying that directory for a consistent backup. Client settings, pending uploads and Proton prefixes live in `~/.homearcade`. Each save snapshot supports up to 512 MiB compressed and 2 GiB unpacked.
+
+### Google Drive backup
+
+The server can copy every new save to your own Google Drive. It is a one-way backup: Home Arcade never reads saves back from Drive, or changes or deletes anything there. Google only lets it see the files it created.
+
+You need your own free Google client, which takes about five minutes to set up once:
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
+2. Set up the **Google Auth Platform** (the OAuth consent screen) with any app name, and choose **External**.
+3. Under **Audience**, choose **Publish app**. While an app is in testing, Google ends its sign-ins after seven days.
+4. Under **Clients**, create an OAuth client of type **TVs and Limited Input devices**. Copy its client ID and secret.
+5. In Home Arcade, open **Settings → Google Drive backup**, paste both and choose **Connect Google Drive**. Open the link it shows on any device and enter the code.
+
+Existing save history uploads first, then each new save soon after it reaches the server. Failed uploads retry every 15 minutes, and the light on the settings page shows the result. Saves appear as `Home Arcade saves/<game>/<time> - Save <number> - <label>.zip`.
+
+To restore a save normally, use **Save history**. If the server is lost, download the ZIP from Drive. Its folders match the save locations above, so you can copy the files back by hand. Drive holds saves only, not games, the catalog or pairing keys.
+
+The client secret and Google sign-in are stored unencrypted in the server data volume. **Disconnect** removes the sign-in and leaves your Drive files alone.
 
 ## Verification
 

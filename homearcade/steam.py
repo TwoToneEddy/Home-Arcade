@@ -29,6 +29,11 @@ SLOTS = {
 }
 
 
+# Recorded with each install, so that shortcuts made by an earlier version can be replaced.
+# Format 3 makes Windows shortcuts start Home Arcade rather than the game.
+SHORTCUT_FORMAT = 3 if os.name == "nt" else 2
+
+
 def steam_root() -> Path:
     """Return the Steam folder for this user."""
     if os.name == "nt":
@@ -188,22 +193,23 @@ def launcher_command(action: str, gid: str) -> list[str]:
 def shortcut_fields(game: Game, folder: Path) -> dict[str, str]:
     """Return the target, start folder and launch options for a game's Steam shortcut.
 
-    Windows games target their own executable. The launch options then wrap it in our
-    "steam-play" command, which syncs saves before and after the game.
+    On Windows the shortcut starts Home Arcade, which syncs saves and starts the game. Steam
+    there passes a shortcut's launch options straight to its target, so it can't be wrapped.
+
+    On Linux, Windows games target their own executable so that Steam applies Proton. The
+    launch options then wrap it in our "steam-play" command.
     """
     gid = game["id"]
-    if game.get("runtime", "windows") != "windows":
+    native = game.get("runtime", "windows") != "windows"
+    if native or os.name == "nt":
+        directory = folder if native else inside(folder, game["exe"]).parent
         exe, *args = launcher_command("play", gid)
-        return {"exe": exe, "directory": str(folder), "options": " ".join(args)}
+        return {"exe": exe, "directory": str(directory), "options": " ".join(args)}
     exe = inside(folder, game["exe"])
-    # TODO: confirm that Steam on Windows honours %command% for non-Steam shortcuts.
-    # If it does not, games start without our wrapper and their saves never sync.
-    wrapper = launcher_command("steam-play", gid)
-    quote = subprocess.list2cmdline if os.name == "nt" else shlex.join
     return {
         "exe": str(exe),
         "directory": str(exe.parent),
-        "options": quote(wrapper) + " %command%",
+        "options": shlex.join(launcher_command("steam-play", gid)) + " %command%",
     }
 
 
@@ -252,11 +258,13 @@ def owns_shortcut(entry: dict[str, Any], gid: str) -> bool:
     earlier versions.
     """
     fields = {k.lower(): v for k, v in entry.items()}
+    options = fields.get("launchoptions", "")
     return (
         "homearcade-" + gid in fields.get("tags", {}).values()
-        or fields.get("launchoptions", "").endswith(f" steam-play {gid} %command%")
+        or options.endswith(f" steam-play {gid} %command%")
+        or options == f"-m homearcade.client play {gid}"
     ) or (
-        fields.get("launchoptions") == "play " + gid
+        options == "play " + gid
         and Path(fields.get("exe", "").strip('"')).name
         in {"HomeArcade.AppImage", "HomeArcade-Decky.AppImage"}
     )

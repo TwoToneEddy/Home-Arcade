@@ -22,7 +22,7 @@ from filelock import FileLock
 
 from . import client, steam
 from .common import discover_hosts, read_json, write_json
-from .sync import sync_status, sync_summary
+from .sync import anchors, measure, rule_for, sync_status, sync_summary, with_rule
 
 
 def catalog(c: client.Client) -> dict[str, Any]:
@@ -74,9 +74,10 @@ def catalog(c: client.Client) -> dict[str, Any]:
             installed=True,
             sync=status,
             path=str(c.install_path(g["id"], local)),
+            customSaves=bool(g["saves"]),
             update=item["revision"] != g["revision"],
             pending=local.get("steam_pending", False)
-            or local.get("shortcut_format") != 2,
+            or local.get("shortcut_format") != steam.SHORTCUT_FORMAT,
             appid=local.get("steam_id") or steam.managed_appid(c.config, g["id"]),
         )
     removals = []
@@ -259,6 +260,30 @@ def dispatch(request: dict[str, Any]) -> Any:
     if action == "uninstall":
         c.uninstall(gid, live_steam=True)
         return True
+    if action == "sync":
+        c.sync(gid)
+        return True
+    if action in {"save_start", "save_folder", "set_save_folder"}:
+        local = read_json(state / "installed.json")
+        if not local:
+            raise ValueError("Install the game first.")
+        dest = Path(local["path"])
+        if action == "save_start":
+            # Until the game has run, its Windows folders don't exist.
+            folder = anchors(state, dest)["LOCALAPPDATA"]
+            return str(folder if folder.is_dir() else dest)
+        path = request["path"]
+        if path is None:
+            c.set_saves(gid, [])
+            return True
+        folder = Path(path)
+        rule = rule_for(folder, state, dest)
+        if action == "save_folder":
+            count, size = measure(folder)
+            return {"count": count, "size": size}
+        # Keep the places already in use, as a game can save in more than one.
+        c.set_saves(gid, with_rule(local["game"], state, dest, rule))
+        return True
     with FileLock(state / "operation.lock", timeout=0):
         c.recover(state)
         record = state / "installed.json"
@@ -313,7 +338,7 @@ def dispatch(request: dict[str, Any]) -> Any:
             if local.get("steam_id") != request["appid"]:
                 raise ValueError("Steam shortcut changed. Refresh and retry.")
             local["steam_pending"] = False
-            local["shortcut_format"] = 2
+            local["shortcut_format"] = steam.SHORTCUT_FORMAT
             write_json(record, local)
             (state / "steam-removal.json").unlink(missing_ok=True)
             return True

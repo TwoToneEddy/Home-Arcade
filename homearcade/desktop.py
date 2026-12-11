@@ -71,10 +71,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import steam
 from .client import Client, HOME, settings
 from .common import atomic, discover, read_json, write_json
 from .models import Game, Report, SyncStatus
-from .sync import sync_status, sync_summary
+from .sync import anchors, directories, measure, rule_for, sync_status, sync_summary, with_rule
 
 # What load_library returns: games by ID, install records by ID, cover images by ID,
 # whether the server is online, and a notice to show (or an empty string).
@@ -392,6 +393,124 @@ class Pair(QDialog):
         self.task(connect, "Checking your connection…")
 
 
+class SaveFolders(QDialog):
+    """Shows where a game's saves are, and lets the user point to the right folder."""
+
+    def __init__(self, parent: QWidget | None, state: Path, local: dict[str, Any]) -> None:
+        super().__init__(parent)
+        self.state = state
+        self.game: Game = local["game"]
+        self.install = Path(local["path"])
+        # What accepting the dialog will store. Empty means automatic detection.
+        self.rules = list(self.game["saves"])
+        self.setWindowTitle("Save folders")
+        self.setMinimumWidth(620)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.addWidget(label(self.game["name"], "section"))
+        self.info = label("", "muted")
+        self.info.setWordWrap(True)
+        layout.addWidget(self.info)
+        self.list = QListWidget()
+        self.list.setAccessibleName("Save folders")
+        self.list.setWordWrap(True)
+        self.list.currentRowChanged.connect(self.show_buttons)
+        layout.addWidget(self.list)
+        edit = QHBoxLayout()
+        self.add_button = button("Add folder…", self.browse)
+        self.remove_button = button("Remove", self.remove)
+        self.auto_button = button("Detect automatically", self.automatic)
+        for widget in (self.add_button, self.remove_button, self.auto_button):
+            edit.addWidget(widget)
+        edit.addStretch()
+        layout.addLayout(edit)
+        self.note = label(
+            "Choose the folder that holds only this game's saves. The change applies to every "
+            "device, each using its own copy of that folder.",
+            "muted",
+        )
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        controls = QHBoxLayout()
+        controls.addStretch()
+        self.cancel_button = button("Cancel", self.reject)
+        controls.addWidget(self.cancel_button)
+        self.save = button("Save and sync", self.accept, True)
+        controls.addWidget(self.save)
+        layout.addLayout(controls)
+        self.locked = False
+        self.show_rules()
+
+    def read_only(self, reason: str) -> None:
+        self.locked = True
+        self.note.setText(reason)
+        self.cancel_button.setText("Close")
+        self.show_buttons()
+
+    def show_rules(self) -> None:
+        """List the folders in use. Detected folders are only listed if they hold files."""
+        self.list.clear()
+        try:
+            folders = directories({**self.game, "saves": self.rules}, self.state, self.install)
+            for rule, root in folders.items():
+                count, size = measure(root)
+                if self.rules or count:
+                    files = f"{count} file{'' if count == 1 else 's'}, {size / 1e6:.1f} MB"
+                    item = QListWidgetItem(f"{root}\n{files if count else 'No files here yet'}")
+                    item.setData(Qt.ItemDataRole.UserRole, rule)
+                    self.list.addItem(item)
+            if self.rules:
+                self.info.setText("Syncing these chosen folders:")
+            elif self.list.count():
+                self.info.setText("Found automatically:")
+            else:
+                self.info.setText(
+                    "No saves found automatically. If you have already played, add the folder "
+                    "where this game keeps them."
+                )
+        except (OSError, ValueError) as error:
+            self.info.setText(str(error))
+        self.show_buttons()
+
+    def show_buttons(self, *_: Any) -> None:
+        self.add_button.setEnabled(not self.locked)
+        self.remove_button.setEnabled(
+            not self.locked and bool(self.rules) and self.list.currentRow() >= 0
+        )
+        self.auto_button.setEnabled(not self.locked and bool(self.rules))
+        self.save.setEnabled(not self.locked and self.rules != self.game["saves"])
+
+    def browse(self) -> None:
+        """Ask for a folder, starting where most PC games keep their saves."""
+        start = anchors(self.state, self.install)["LOCALAPPDATA"]
+        path = QFileDialog.getExistingDirectory(
+            self, "Choose save folder", str(start if start.is_dir() else self.install)
+        )
+        if path:
+            self.add(Path(path))
+
+    def add(self, folder: Path) -> None:
+        try:
+            rule = rule_for(folder, self.state, self.install)
+            self.rules = with_rule(
+                {**self.game, "saves": self.rules}, self.state, self.install, rule
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Choose another folder", str(error))
+            return
+        self.show_rules()
+
+    def remove(self) -> None:
+        item = self.list.currentItem()
+        if item:
+            self.rules.remove(item.data(Qt.ItemDataRole.UserRole))
+            self.show_rules()
+
+    def automatic(self) -> None:
+        self.rules = []
+        self.show_rules()
+
+
 def load_library(report: Report, sync: Collection[str] | None = None) -> LibraryData:
     """Load the catalog and covers, using cached copies if the server is offline.
 
@@ -400,7 +519,7 @@ def load_library(report: Report, sync: Collection[str] | None = None) -> Library
     c = Client()
     cache = HOME / "catalog.json"
     online = False
-    notice = ""
+    notice = outdated = ""
     try:
         catalog = c.api("GET", "/api/games").json()
         online = True
@@ -410,15 +529,29 @@ def load_library(report: Report, sync: Collection[str] | None = None) -> Library
         notice = f"Offline library · {error}"
     installed = {}
     for file in (HOME / "games").glob("*/installed.json"):
-        installed[file.parent.name] = read_json(file)
-        if online and (sync is None or file.parent.name in sync):
+        gid = file.parent.name
+        if os.name == "nt" and read_json(file).get("shortcut_format") != steam.SHORTCUT_FORMAT:
+            # Shortcuts from before v0.1.25 start the game directly, which skips save sync.
             try:
-                c.sync(file.parent.name)
+                c.repair_shortcut(gid)
+            except Timeout:
+                pass
+            except (OSError, ValueError) as error:
+                outdated = (
+                    "Steam shortcuts need an update before saves can sync when you play. "
+                    f"Exit Steam completely, then choose Refresh. ({error})"
+                )
+        if online and (sync is None or gid in sync):
+            try:
+                c.sync(gid)
             except Timeout:
                 pass
             # One game's damaged saves must not stop the whole library from loading.
             except (OSError, ValueError, zipfile.BadZipFile, requests.RequestException) as error:
                 notice = f"Save sync deferred · {error}"
+        # Read this last, as both steps above can update it.
+        installed[gid] = read_json(file)
+    notice = "\n".join(filter(None, [notice, outdated]))
     # Start with installed games, so any removed from the server still appear.
     games = {k: v["game"] for k, v in installed.items()}
     games.update({g["id"]: g for g in catalog})
@@ -554,6 +687,8 @@ class Library(QWidget):
         self.save_text.setWordWrap(True)
         saves.addWidget(self.save_light)
         saves.addWidget(self.save_text, 1)
+        self.sync_button = button("Sync now", lambda: self.act("Sync"))
+        saves.addWidget(self.sync_button)
         info.addWidget(self.save_row)
         row.addLayout(info, 1)
         self.more = QToolButton()
@@ -561,6 +696,7 @@ class Library(QWidget):
         self.more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu = QMenu(self.more)
         self.menu.addAction("Play installed version", lambda: self.act("Play"))
+        self.menu.addAction("Save folders…", self.save_folders)
         self.menu.addAction("Repair Steam shortcut and artwork", lambda: self.act("Repair Steam shortcut"))
         self.menu.addAction("Download in full", lambda: self.act("Full download"))
         self.menu.addAction("Uninstall game", lambda: self.act("Uninstall"))
@@ -793,6 +929,7 @@ class Library(QWidget):
                 enabled = True
         self.action.setEnabled(enabled)
         self.more.setEnabled(not self.busy)
+        self.sync_button.setEnabled(not self.busy)
         self.settings_button.setEnabled(not self.busy)
         self.refresh.setEnabled(not self.busy and paired)
         self.show_selected_save()
@@ -921,13 +1058,35 @@ class Library(QWidget):
             c = Client()
             if action == "Play":
                 c.play(gid)
+            elif action == "Sync":
+                c.sync(gid)
+                # The sync above is enough, so don't repeat it.
+                return load_library(report, ())
             elif action == "Repair Steam shortcut":
                 c.repair_shortcut(gid)
             else:
                 c.uninstall(gid)
             return load_library(report, {gid})
 
-        self.job(run, action + "…")
+        self.job(run, "Syncing saves…" if action == "Sync" else action + "…")
+
+    def save_folders(self) -> None:
+        """Let the user see and change where the selected game's saves are."""
+        gid = self.selected()
+        if not gid or self.busy or gid not in self.installed:
+            return
+        dialog = SaveFolders(self, HOME / "games" / gid, self.installed[gid])
+        if not self.online:
+            dialog.read_only("Connect to the server to change these folders.")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        rules = dialog.rules
+
+        def run(report: Report) -> LibraryData:
+            Client().set_saves(gid, rules)
+            return load_library(report, ())
+
+        self.job(run, "Saving and syncing…")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Refuse to close during a job. Otherwise remember the selected game."""

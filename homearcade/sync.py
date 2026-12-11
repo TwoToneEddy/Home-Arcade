@@ -10,6 +10,7 @@ since then, another device has saved, and the client's upload becomes a conflict
 Each game's sync.json on the client holds:
   base      revision last synced with
   files     checksum of each save file at that point
+  rules     save rules in use at that point
   stamp     fingerprint of the save files' sizes and times, to notice later changes cheaply
   time      when the last successful sync finished
   error     why the latest sync failed, until one succeeds
@@ -27,6 +28,7 @@ import zipfile
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import requests
@@ -34,6 +36,30 @@ import requests
 from .models import Game, SaveDirectories, SyncStatus
 from .runtimes import SAVE_RULES
 from .common import atomic, inside, read_json, relative, write_json
+
+
+# The anchors a save rule can start with, from which each device finds the real folder.
+ANCHORS = (
+    "GAME",
+    "DOCUMENTS",
+    "PUBLICDOCUMENTS",
+    "SAVEDGAMES",
+    "LOCALAPPDATA",
+    "LOCALLOW",
+    "APPDATA",
+    "PROGRAMDATA",
+)
+# The server's limit for one snapshot.
+MAX_UNPACKED = 2 * 1024**3
+
+
+def check_rule(rule: Any) -> str:
+    """Return a save rule unchanged if it is valid, otherwise raise ValueError."""
+    anchor, _, sub = rule.partition("/") if isinstance(rule, str) else ("", "", "")
+    if anchor not in ANCHORS:
+        raise ValueError("Unknown save location")
+    relative(sub)
+    return rule
 
 
 def locations(game: Game, install: Path | None = None) -> list[str]:
@@ -57,6 +83,12 @@ def locations(game: Game, install: Path | None = None) -> list[str]:
             rules[-1] += "/Saved/SaveGames"
     except ValueError:
         pass
+    # Unreal Engine games save under their project name, which is often also the exe's name.
+    # For example, "Cronos: The New Dawn" starts Cronos.exe and saves in LOCALAPPDATA/Cronos.
+    project = Path(game.get("exe") or "").stem
+    project = re.sub(r"-Win(?:64|GDK)(?:-Shipping)?$", "", project, flags=re.IGNORECASE)
+    if project and project.casefold() != title.casefold():
+        rules.append(f"LOCALAPPDATA/{project}/Saved/SaveGames")
     # Some games keep saves in a Public Documents folder named after their Steam app ID.
     # Use the published ID, or look for the marker file that some games ship with.
     appid = str(game.get("steam_appid", ""))
@@ -110,6 +142,10 @@ def anchors(state: Path, install: Path) -> dict[str, Path]:
         "LOCALAPPDATA": Path(os.getenv("LOCALAPPDATA", user / "AppData/Local"))
         if os.name == "nt"
         else user / "AppData/Local",
+        "LOCALLOW": user / "AppData/LocalLow",
+        "PROGRAMDATA": Path(os.getenv("PROGRAMDATA", "C:/ProgramData"))
+        if os.name == "nt"
+        else user.parent.parent / "ProgramData",
     }
 
     if os.name == "nt":
@@ -150,11 +186,53 @@ def directories(game: Game, state: Path, install: Path) -> SaveDirectories:
         anchor, sub = rule.split("/", 1)
         # Proton may link Documents to the host's Documents directory.
         root = roots[anchor].resolve()
-        if anchor == "PUBLICDOCUMENTS" and os.name != "nt":
+        if anchor != "GAME" and os.name != "nt":
             sub = proton_path(root, sub).relative_to(root).as_posix()
         # inside() stops a rule or a link from pointing outside its anchor.
         result[rule] = inside(root, sub)
     return result
+
+
+def rule_for(folder: Path, state: Path, install: Path) -> str:
+    """Turn a folder on this device into a save rule that works on every device.
+
+    Raises ValueError if the folder is outside the places that every device has.
+    """
+    folder = folder.resolve()
+    matches = []
+    for anchor, root in anchors(state, install).items():
+        root = root.resolve()
+        if folder == root:
+            raise ValueError(
+                "That folder is shared by many programs. Choose the game's own folder inside it."
+            )
+        if folder.is_relative_to(root):
+            matches.append((len(root.parts), anchor, folder.relative_to(root).as_posix()))
+    if not matches:
+        raise ValueError(
+            "Other devices can't find that folder. Choose one inside the game's folder, Documents, "
+            "Saved Games, AppData, Public Documents or ProgramData."
+        )
+    # The game may itself be installed inside Documents, so prefer the closest anchor.
+    _, anchor, sub = max(matches)
+    return check_rule(f"{anchor}/{sub}")
+
+
+def with_rule(game: Game, state: Path, install: Path, rule: str) -> list[str]:
+    """Return a game's current save rules with one more added.
+
+    Entered rules replace automatic detection, so this keeps the detected folders in use.
+    """
+    rules = game["saves"] or [
+        found for found, root in directories(game, state, install).items() if measure(root)[0]
+    ]
+    return rules if rule in rules else [*rules, rule]
+
+
+def measure(root: Path) -> tuple[int, int]:
+    """Return the number of save files in a folder and their total size."""
+    sizes = [p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink()]
+    return len(sizes), sum(sizes)
 
 
 def fingerprint(dirs: SaveDirectories) -> str:
@@ -191,6 +269,9 @@ def apply_snapshot(path: Path, dirs: SaveDirectories, old: dict[str, str]) -> No
 
     old lists the files from the last sync. Those missing from the snapshot were deleted on
     another device, so they are deleted here. Any other extra local files are left alone.
+
+    A snapshot with nothing at all for a save rule probably came from a device that does not
+    know about that rule, so it deletes nothing there.
     """
     with zipfile.ZipFile(path) as z:
         keys = set(z.namelist())
@@ -199,6 +280,8 @@ def apply_snapshot(path: Path, dirs: SaveDirectories, old: dict[str, str]) -> No
             for key in sorted(keys):
                 if key.startswith(prefix):
                     atomic(inside(root, key[len(prefix) :]), z.read(key))
+            if not any(key.startswith(prefix) for key in keys):
+                continue
             for key in old.keys() - keys:
                 if key.startswith(prefix):
                     inside(root, key[len(prefix) :]).unlink(missing_ok=True)
@@ -242,7 +325,16 @@ def exchange(api: Callable[..., Any], state: Path, install: Path, game: Game) ->
     # Taken before reading, so a save written during the sync still shows up as a change.
     stamp = fingerprint(dirs)
     files = capture(dirs, current)
-    if files != sync["files"]:
+    rules = list(dirs)
+    # Files under a rule that is no longer used have not been deleted, only left out.
+    known = {
+        key: value
+        for key, value in sync["files"].items()
+        if any(key.startswith(rule + "/") for rule in rules)
+    }
+    if files == known:
+        sync["files"] = files
+    else:
         # Persist before networking. Multiple offline sessions retain individual copies.
         queue = state / "pending"
         queue.mkdir(exist_ok=True)
@@ -252,6 +344,20 @@ def exchange(api: Callable[..., Any], state: Path, install: Path, game: Game) ->
         write_json(journal, sync)
     current.unlink(missing_ok=True)
     prefix = f"/api/{game['id']}"
+    if sync["base"] and sync.get("rules") != rules:
+        # The save rules have changed. The base revision may hold saves for the new ones, which
+        # this device skipped when it fetched it. If so, start again as a new device would:
+        # different local saves become a conflict copy and the server's saves are fetched.
+        with TemporaryDirectory(dir=state) as temp:
+            seen = Path(temp) / "base.zip"
+            fetch(api, f"{prefix}/snapshot/{sync['base']}", seen)
+            if any(
+                key not in known and any(key.startswith(rule + "/") for rule in rules)
+                for key in contents(seen)
+            ):
+                sync["base"] = 0
+    sync["rules"] = rules
+    write_json(journal, sync)
     # Names are timestamps, so this uploads the oldest queued snapshot first.
     for item in sorted((state / "pending").glob("*.zip")):
         with item.open("rb") as body:
@@ -274,12 +380,7 @@ def exchange(api: Callable[..., Any], state: Path, install: Path, game: Game) ->
     head = api("GET", prefix + "/head").json()
     if head and head != sync["base"]:
         remote = state / "remote.zip"
-        with (
-            api("GET", prefix + f"/snapshot/{head}", stream=True) as response,
-            remote.open("wb") as out,
-        ):
-            for chunk in response.iter_content(1024**2):
-                out.write(chunk)
+        fetch(api, f"{prefix}/snapshot/{head}", remote)
         conflict = sync.pop("conflict", None)
         # A conflict without a head is new. After a reinstall, the "conflicting" upload is often
         # the same save that the server already has, which needs no attention.
@@ -295,6 +396,13 @@ def exchange(api: Callable[..., Any], state: Path, install: Path, game: Game) ->
     sync.pop("error", None)
     sync.update(stamp=stamp, time=time.time())
     write_json(journal, sync)
+
+
+def fetch(api: Callable[..., Any], url: str, target: Path) -> None:
+    """Download a snapshot to a file."""
+    with api("GET", url, stream=True) as response, target.open("wb") as out:
+        for chunk in response.iter_content(1024**2):
+            out.write(chunk)
 
 
 def contents(path: Path) -> dict[str, str]:
