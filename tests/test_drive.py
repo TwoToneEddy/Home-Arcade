@@ -69,7 +69,8 @@ class Google:
 
 class DriveBackup(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        # The backup thread may still be closing the database, which Windows won't delete.
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         (self.root / "library").mkdir()

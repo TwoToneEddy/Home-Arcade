@@ -298,7 +298,8 @@ class LibraryWorkflow(unittest.TestCase):
         installed = self.state / "installed.json"
         revision = read_json(installed)["game"]["revision"]
         roots = anchors(self.state, self.dest)
-        roots["LOCALLOW"] = self.root / "LocalLow"
+        # On Windows the real LOCALAPPDATA contains this test's temporary folder.
+        roots = {name: path if name == "GAME" else self.root / name for name, path in roots.items()}
         chosen = roots["LOCALLOW"] / "Studio/Game"
         with patch("homearcade.sync.anchors", return_value=roots):
             self.assertEqual(rule_for(chosen, self.state, self.dest), "LOCALLOW/Studio/Game")

@@ -115,7 +115,10 @@ class SaveFolders(unittest.TestCase):
         dialog.add(install / "Progress")
         self.assertEqual(dialog.rules, ["GAME/Saves", "GAME/Progress"])
         self.assertTrue(dialog.save.isEnabled())
-        with patch.object(desktop.QMessageBox, "warning") as warning:
+        with (
+            patch.object(desktop.QMessageBox, "warning") as warning,
+            patch.object(desktop, "rule_for", side_effect=ValueError("Outside")),
+        ):
             dialog.add(Path(temp.name))
         warning.assert_called_once()
         self.assertEqual(len(dialog.rules), 2)
