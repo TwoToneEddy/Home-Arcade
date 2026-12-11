@@ -53,6 +53,44 @@ from .models import Game, Manifest
 from .pairing import Pairing
 
 
+def disk_size(size: int) -> str:
+    """Format a size in the decimal units that disks are sold in, such as "3.8 TB"."""
+    if size >= 999.5e9:
+        return f"{size / 1e12:.1f} TB"
+    return f"{size / 1e9:.0f} GB" if size >= 9.95e9 else f"{size / 1e9:.1f} GB"
+
+
+def storage(roots: Iterable[Path]) -> list[dict[str, Any]]:
+    """Describe the space on each disk that holds library folders.
+
+    Folders on the same disk share its free space, so they also share one entry.
+    """
+    disks: dict[int, dict[str, Any]] = {}
+    for root in roots:
+        try:
+            device = root.stat().st_dev
+            if device in disks:
+                disks[device]["folders"].append(str(root))
+                continue
+            usage = shutil.disk_usage(root)
+        except OSError:
+            # The page must still open if a disk has been unplugged.
+            continue
+        # Some filesystems reserve space that games cannot use. Count it as used, so that
+        # used and free always add up to the total.
+        used = usage.total - usage.free
+        percent = 100 * used / usage.total if usage.total else 100
+        disks[device] = {
+            "folders": [str(root)],
+            "used": disk_size(used),
+            "free": disk_size(usage.free),
+            "total": disk_size(usage.total),
+            "percent": round(percent, 1),
+            "level": "full" if percent >= 95 else "low" if percent >= 85 else "",
+        }
+    return list(disks.values())
+
+
 def folder_manifest(base: Path) -> Manifest:
     """List every file in a game folder with its size and checksum.
 
@@ -478,7 +516,10 @@ def create_app(
     @app.get("/")
     def index() -> ResponseReturnValue:
         return render_template(
-            "index.html", games=catalog(), roots=roots, requests=pairing.pending()
+            "index.html",
+            games=catalog(),
+            disks=storage(roots),
+            requests=pairing.pending(),
         )
 
     @app.route("/edit/", defaults={"gid": None}, methods=["GET", "POST"])

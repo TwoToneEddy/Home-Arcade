@@ -28,6 +28,8 @@ Open `http://192.168.1.20:48960` using the server's LAN address. The library ope
 
 The server uses host networking. Allow TCP 48960 and UDP 48961 from the LAN. The library mounts at `/library`. Archive import creates new folders there. The named `server-data` volume holds your client pairing key, catalog, artwork and saves.
 
+The library page shows the used and free space on the disk that holds your games. If `--library` folders are on several disks, each disk gets its own bar. The bar turns amber at 85% full and red at 95%. This is the server's storage, not the space on each gaming device.
+
 ### Export library metadata
 
 Choose **Settings → Library metadata → Export catalog as JSON** to download a readable snapshot. Each game's `root` indexes the `library_roots` list and its `folder` is relative to that root. Each entry in `files` maps a relative path to its size in bytes and SHA-256 checksum. Artwork and saves are referenced by their paths or rules. To back up the images and save snapshots themselves, also back up the server data volume.

@@ -91,6 +91,25 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertEqual(image.size, (120, 180))
         response.close()
 
+    def test_library_storage(self):
+        from homearcade.server import storage
+
+        sizes = {"total": 4 * 10**12, "used": 10**12, "free": 10**12}
+        with patch("homearcade.server.shutil.disk_usage") as usage:
+            usage.return_value = type("Usage", (), sizes)
+            # Two folders on one disk share an entry, and reserved space counts as used.
+            (disk,) = storage([self.source, self.source.parent])
+            page = self.admin.get("/").get_data(as_text=True)
+            usage.return_value.free = 10**11
+            self.assertEqual(storage([self.source])[0]["level"], "full")
+            usage.side_effect = OSError
+            self.assertEqual(self.admin.get("/").status_code, 200)
+        self.assertEqual(disk["folders"], [str(self.source), str(self.source.parent)])
+        self.assertEqual((disk["used"], disk["percent"], disk["level"]), ("3.0 TB", 75.0, ""))
+        self.assertIn("1.0 TB free", page)
+        self.assertIn("3.0 TB used of 4.0 TB", page)
+        self.assertIn("width:75.0%", page)
+
     def test_export_published_catalog(self):
         response = self.admin.get("/settings/catalog.json")
         self.assertEqual(response.mimetype, "application/json")
