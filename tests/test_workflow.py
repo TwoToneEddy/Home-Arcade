@@ -224,6 +224,39 @@ class LibraryWorkflow(unittest.TestCase):
         game["saves"] = ["GAME/custom"]
         self.assertEqual(locations(game, self.source), ["GAME/custom"])
 
+    def test_device_settings_stay_on_their_device(self):
+        import zipfile
+        from homearcade.sync import apply_snapshot, capture, device_only
+
+        for key in (
+            "GFXSettings.Cronos-Win64-Shipping.xml",
+            "1/EnhancedInputUserSettings.sav",
+            "1/InputRebinding.sav",
+            "remote/settings",
+            "remote/inputprofile",
+            ".stfolder/x.txt",
+            "1/UcaSave.sync-conflict-20261211-192350-Q5AGHMV.sav",
+        ):
+            self.assertTrue(device_only("LOCALAPPDATA/Cronos/" + key), key)
+        for key in ("1/SaveGameData_0.sav", "1/PlayerProfile.sav", "remote/slot00"):
+            self.assertFalse(device_only("LOCALAPPDATA/Cronos/" + key), key)
+        root = self.root / "saves"
+        (root / "1").mkdir(parents=True)
+        (root / "1/Save.sav").write_bytes(b"progress")
+        (root / "GFXSettings.xml").write_bytes(b"deck")
+        dirs = {"GAME/saves": root}
+        entries = capture(dirs, self.root / "snapshot.zip")
+        self.assertEqual(list(entries), ["GAME/saves/1/Save.sav"])
+        # An older version's snapshot holds another device's settings: they are not applied,
+        # and the local ones are not deleted.
+        old = self.root / "old.zip"
+        with zipfile.ZipFile(old, "w") as z:
+            z.writestr("GAME/saves/1/Save.sav", b"newer")
+            z.writestr("GAME/saves/GFXSettings.xml", b"pc")
+        apply_snapshot(old, dirs, {**entries, "GAME/saves/Input.sav": "x"})
+        self.assertEqual((root / "1/Save.sav").read_bytes(), b"newer")
+        self.assertEqual((root / "GFXSettings.xml").read_bytes(), b"deck")
+
     def test_corrupt_partial_install_retries_cleanly(self):
         cache = self.state / "download"
         cache.mkdir()

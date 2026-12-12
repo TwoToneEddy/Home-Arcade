@@ -51,6 +51,32 @@ ANCHORS = (
 )
 # The server's limit for one snapshot.
 MAX_UNPACKED = 2 * 1024**3
+# Files that suit only the device they were made on, so they are never synced: graphics and
+# control settings (a PC and a Steam Deck need different ones), and Syncthing's own files.
+DEVICE_ONLY = re.compile(r"settings|gfx|graphics|input|keybind|rebind", re.IGNORECASE)
+SYNCTHING = {".stfolder", ".stversions", ".stignore"}
+
+
+def device_only(key: str) -> bool:
+    """Whether a save file, given by its path below a save rule, stays on its own device."""
+    parts = key.split("/")
+    name = parts[-1]
+    return bool(
+        SYNCTHING.intersection(p.casefold() for p in parts)
+        or ".sync-conflict-" in name
+        or DEVICE_ONLY.search(name.split(".")[0])
+    )
+
+
+def save_files(root: Path) -> list[tuple[str, Path]]:
+    """Return each save file in a folder that should be synced, with its path below root."""
+    return [
+        (rel, path)
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+        and not path.is_symlink()
+        and not device_only(rel := path.relative_to(root).as_posix())
+    ]
 
 
 def check_rule(rule: Any) -> str:
@@ -231,7 +257,7 @@ def with_rule(game: Game, state: Path, install: Path, rule: str) -> list[str]:
 
 def measure(root: Path) -> tuple[int, int]:
     """Return the number of save files in a folder and their total size."""
-    sizes = [p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink()]
+    sizes = [path.stat().st_size for _, path in save_files(root)]
     return len(sizes), sum(sizes)
 
 
@@ -239,11 +265,10 @@ def fingerprint(dirs: SaveDirectories) -> str:
     """Summarize the names, sizes and times of the save files without reading their content."""
     h = hashlib.sha256()
     for rule, root in dirs.items():
-        for path in sorted(root.rglob("*")):
-            if path.is_file() and not path.is_symlink():
-                info = path.stat()
-                name = f"{rule}/{path.relative_to(root).as_posix()}"
-                h.update(f"{name}\0{info.st_size}\0{info.st_mtime_ns}\0".encode(errors="replace"))
+        for rel, path in save_files(root):
+            info = path.stat()
+            name = f"{rule}/{rel}"
+            h.update(f"{name}\0{info.st_size}\0{info.st_mtime_ns}\0".encode(errors="replace"))
     return h.hexdigest()
 
 
@@ -252,15 +277,12 @@ def capture(dirs: SaveDirectories, target: Path) -> dict[str, str]:
     entries = {}
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as z:
         for rule, root in dirs.items():
-            for path in sorted(root.rglob("*")):
-                if path.is_file() and not path.is_symlink():
-                    rel = path.relative_to(root).as_posix()
-                    inside(root, rel)
-                    key = rule + "/" + rel
-                    data = path.read_bytes()
-
-                    entries[key] = hashlib.sha256(data).hexdigest()
-                    z.writestr(key, data)
+            for rel, path in save_files(root):
+                inside(root, rel)
+                key = rule + "/" + rel
+                data = path.read_bytes()
+                entries[key] = hashlib.sha256(data).hexdigest()
+                z.writestr(key, data)
     return entries
 
 
@@ -272,9 +294,12 @@ def apply_snapshot(path: Path, dirs: SaveDirectories, old: dict[str, str]) -> No
 
     A snapshot with nothing at all for a save rule probably came from a device that does not
     know about that rule, so it deletes nothing there.
+
+    Settings and other device-only files are never written or deleted, even when a snapshot
+    from an older version holds them.
     """
     with zipfile.ZipFile(path) as z:
-        keys = set(z.namelist())
+        keys = {key for key in z.namelist() if not device_only(key)}
         for rule, root in dirs.items():
             prefix = rule + "/"
             for key in sorted(keys):
@@ -283,7 +308,7 @@ def apply_snapshot(path: Path, dirs: SaveDirectories, old: dict[str, str]) -> No
             if not any(key.startswith(prefix) for key in keys):
                 continue
             for key in old.keys() - keys:
-                if key.startswith(prefix):
+                if key.startswith(prefix) and not device_only(key[len(prefix) :]):
                     inside(root, key[len(prefix) :]).unlink(missing_ok=True)
 
 
@@ -331,6 +356,7 @@ def exchange(api: Callable[..., Any], state: Path, install: Path, game: Game) ->
         key: value
         for key, value in sync["files"].items()
         if any(key.startswith(rule + "/") for rule in rules)
+        and not device_only(key)
     }
     if files == known:
         sync["files"] = files
@@ -408,7 +434,11 @@ def fetch(api: Callable[..., Any], url: str, target: Path) -> None:
 def contents(path: Path) -> dict[str, str]:
     """Return the checksum of each file in a snapshot, in the same form as capture()."""
     with zipfile.ZipFile(path) as z:
-        return {name: hashlib.sha256(z.read(name)).hexdigest() for name in z.namelist()}
+        return {
+            name: hashlib.sha256(z.read(name)).hexdigest()
+            for name in z.namelist()
+            if not device_only(name)
+        }
 
 
 def record_launch(state: Path) -> None:

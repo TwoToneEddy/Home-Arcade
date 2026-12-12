@@ -208,6 +208,8 @@ Lines can start with `GAME`, `DOCUMENTS`, `PUBLICDOCUMENTS`, `SAVEDGAMES`, `LOCA
 
 The client maps these names to Windows user folders or their counterparts under the game's Proton prefix. `GAME` refers to the installation directory. Configure directories containing only the game's save data. Use consistent rules across devices.
 
+Settings stay on the device that made them, because a PC and a Steam Deck usually need different ones. Files whose names contain `settings`, `gfx`, `graphics`, `input`, `keybind` or `rebind` aren't synced, such as `GFXSettings.Cronos-Win64-Shipping.xml` or `InputRebinding.sav`. Neither are Syncthing's own files (`.stfolder`, `.stversions`, `.stignore` and `*.sync-conflict-*`). Settings in older saves on the server aren't restored, so they don't overwrite a device's own.
+
 The launcher syncs before starting and after exiting. Offline changes are queued on disk. After an offline exit a background worker retries every 30 seconds. Opening the client, refreshing or launching again also retries. If another client advanced the server revision, the server retains the upload as a conflict copy and the client fetches the current save. Open the game's **Save history** and choose **Restore** to make an earlier copy current. Clients receive the restored copy on their next sync.
 
 ### Choose save folders on a client
