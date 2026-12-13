@@ -47,7 +47,7 @@ from flask.typing import ResponseReturnValue
 from PIL import Image
 from waitress import serve
 
-from . import archives, metadata, runtimes, updates
+from . import appupdate, archives, metadata, runtimes, updates
 from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, advertise, digest, inside, relative
 from .drive import Drive, DriveError
 from .models import Game, Manifest
@@ -335,6 +335,23 @@ def create_app(
             "clients.html",
             available={k: (downloads / v).is_file() for k, v in installers.items()},
         )
+
+    checksums: dict[str, tuple[tuple[int, int], str]] = {}
+
+    @app.get("/clients/version.json")
+    def client_version() -> ResponseReturnValue:
+        """Tell clients which version this server offers, with each installer's checksum."""
+        result = {}
+        for kind, name in installers.items():
+            path = downloads / name
+            if not path.is_file():
+                continue
+            info = path.stat()
+            key = (info.st_size, info.st_mtime_ns)
+            if checksums.get(kind, ((), ""))[0] != key:
+                checksums[kind] = (key, digest(path))
+            result[kind] = checksums[kind][1]
+        return jsonify(version=appupdate.current(), sha256=result)
 
     @app.get("/clients/<platform>/download")
     def download_client(platform: str) -> ResponseReturnValue:

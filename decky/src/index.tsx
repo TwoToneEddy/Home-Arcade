@@ -7,7 +7,8 @@ type SaveFolder = {gid: string; path: string; count: number; size: number; error
 type Game = {customSaves?: boolean; sync?: SyncStatus; revision: string; hasCover?: boolean; path: string; id: string; name: string; version: string; installed: boolean; update?: boolean; pending?: boolean; appid?: number};
 type Removal = {id: string; name: string; appid?: number};
 type PendingPair = {id: string; server: string};
-type Library = {sync: SyncStatus; pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
+type PluginUpdate = {version: string; sha256: string};
+type Library = {version?: string; pluginUpdate?: PluginUpdate | null; sync: SyncStatus; pendingPair?: PendingPair; paired: boolean; server: string; online: boolean; message: string; games: Game[]; removals: Removal[]};
 type Shortcut = {windows: boolean; name: string; exe: string; directory: string; options: string; appid?: number};
 type Job = {id: string; gid: string; account: string; action: string; state: string; percent?: number; message: string};
 const request = callable<[Record<string, unknown>], unknown>("request");
@@ -302,9 +303,18 @@ function Panel() {
         })}
         {lib?.paired && btn("Cancel",async()=>setPairing(false))}
       </> : lib?.paired ? <>
+        {lib.pluginUpdate && btn(`Update plugin to v${lib.pluginUpdate.version}`,async()=>{
+          const update = lib.pluginUpdate!;
+          // Decky's own installer asks to confirm, then replaces and reloads this plugin.
+          const loader = (window as any).DeckyBackend;
+          if (!loader?.callable) throw new Error("This Decky Loader can't install updates. Use Server settings → Save plugin ZIP.");
+          setMessage("Confirm the update in Decky's prompt.");
+          await loader.callable("utilities/install_plugin")(lib.server.replace(/\/+$/, "") + "/clients/decky/download", "Home Arcade", update.version, update.sha256, 2);
+        })}
         {btn("Refresh library",refresh)}
         {btn("Server settings",async()=>setPairing(true))}
       </> : null}
+      {lib?.version && <PanelSectionRow><small>Home Arcade v{lib.version}{lib.pluginUpdate ? ` · v${lib.pluginUpdate.version} available` : ""}</small></PanelSectionRow>}
     </PanelSection>
     {lib?.paired && !choosing && <PanelSection title="Game library">
       {!lib.games.length && <PanelSectionRow>No games available. Publish a game on your server.</PanelSectionRow>}

@@ -71,7 +71,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import steam
+from . import appupdate, steam
 from .client import Client, HOME, settings
 from .common import atomic, discover, read_json, write_json
 from .models import Game, Report, SyncStatus
@@ -238,6 +238,8 @@ class Events(QObject):
     progress = Signal(str)
     download_percent = Signal(int)
     saves_checked = Signal(object)
+    app_checked = Signal(object)
+    app_downloaded = Signal(str)
 
 
 class Pair(QDialog):
@@ -606,6 +608,10 @@ class Library(QWidget):
         self.events.failed.connect(self.failed)
         self.events.progress.connect(self.show_status)
         self.events.saves_checked.connect(self.show_saves)
+        self.events.app_checked.connect(self.show_app_update)
+        self.events.app_downloaded.connect(self.app_downloaded)
+        self.app_update: dict[str, str] | None = None
+        self.updating_app = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 16, 24, 16)
         layout.setSpacing(12)
@@ -621,7 +627,14 @@ class Library(QWidget):
         )
         top.addWidget(icon)
         top.addWidget(label("Home Arcade", "brand"))
+        mine = appupdate.current()
+        self.version_label = label("v" + mine if mine else "", "muted")
+        self.version_label.setToolTip("The version of this app")
+        top.addWidget(self.version_label)
         top.addStretch()
+        self.update_button = button("Update app", self.update_app, True)
+        self.update_button.hide()
+        top.addWidget(self.update_button)
         self.sync_light = label()
         self.sync_text = label("Checking saves…", "muted")
         set_light(self.sync_light, "amber")
@@ -932,6 +945,7 @@ class Library(QWidget):
         self.sync_button.setEnabled(not self.busy)
         self.settings_button.setEnabled(not self.busy)
         self.refresh.setEnabled(not self.busy and paired)
+        self.update_button.setEnabled(not self.busy and not self.updating_app)
         self.show_selected_save()
 
     def can_queue(self, gid: str) -> bool:
@@ -1011,6 +1025,81 @@ class Library(QWidget):
         self.populate()
         self.check_saves()
         self.finish(notice)
+        if self.online:
+            self.check_app()
+
+    def check_app(self) -> None:
+        """Ask the server on a background thread whether it offers a newer version of this app."""
+        server = settings()["server"]
+
+        def run() -> None:
+            try:
+                update = appupdate.offered(server, appupdate.platform())
+            except (requests.RequestException, ValueError, AttributeError, TypeError):
+                update = None
+            with suppress(RuntimeError):
+                self.events.app_checked.emit(update)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_app_update(self, update: dict[str, str] | None) -> None:
+        self.app_update = update
+        if update:
+            self.update_button.setText(f"Update to v{update['version']}")
+            self.update_button.setToolTip(
+                f"Your server offers Home Arcade v{update['version']}. "
+                f"This app is v{appupdate.current()}."
+            )
+        self.update_button.setVisible(bool(update))
+
+    def update_app(self) -> None:
+        """Download the newer app from the server, start its installer and close."""
+        update = self.app_update
+        if not update or self.busy or self.updating_app:
+            return
+        if self.queue:
+            QMessageBox.information(
+                self, "Update app", "Wait for the install queue to finish, then update."
+            )
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Update app",
+                f"Download Home Arcade v{update['version']} from your server and install it? "
+                + (
+                    "Home Arcade closes, then the installer opens."
+                    if os.name == "nt"
+                    else "Home Arcade closes and reopens with the new version."
+                ),
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            return
+        self.updating_app = True
+        self.update_button.setEnabled(False)
+        self.show_status("Downloading the Home Arcade update…")
+        server = settings()["server"]
+
+        def run() -> None:
+            try:
+                appupdate.start_update(server, update)
+                error = ""
+            except (OSError, ValueError, requests.RequestException) as e:
+                error = str(e) or type(e).__name__
+            with suppress(RuntimeError):
+                self.events.app_downloaded.emit(error)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def app_downloaded(self, error: str) -> None:
+        if error:
+            self.updating_app = False
+            self.update_button.setEnabled(not self.busy)
+            self.show_status(f"Update failed · {error}")
+            return
+        self.close()
+        QApplication.quit()
 
     def failed(self, msg: str) -> None:
         if self.installing:

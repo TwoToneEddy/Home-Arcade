@@ -7,7 +7,7 @@ app="$work/HomeArcade.AppDir"
 mkdir -p "$app" dist/clients
 python -m PyInstaller --noconfirm --clean --onedir --name HomeArcade \
   --distpath "$app/usr" --specpath "$work" --workpath "$work/build" \
-  --collect-data homearcade --exclude-module tkinter deploy/client/entry.py
+  --collect-data homearcade --copy-metadata homearcade --exclude-module tkinter deploy/client/entry.py
 cp deploy/client/homearcade.desktop homearcade/static/homearcade.png "$app/"
 ln -s homearcade.png "$app/.DirIcon"
 cat > "$app/AppRun" <<'RUN'

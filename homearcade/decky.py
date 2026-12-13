@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 import requests
 from filelock import FileLock
 
-from . import client, steam
+from . import appupdate, client, steam
 from .common import discover_hosts, read_json, write_json
 from .sync import anchors, measure, rule_for, sync_status, sync_summary, with_rule
 
@@ -88,7 +88,15 @@ def catalog(c: client.Client) -> dict[str, Any]:
             and entry["account"] == c.config["account"]
         ):
             removals.append(dict(id=path.parent.name, **entry))
+    plugin_update = None
+    if online:
+        try:
+            plugin_update = appupdate.offered(c.config["server"], "decky")
+        except (requests.RequestException, ValueError, AttributeError, TypeError):
+            pass
     return {
+        "version": appupdate.current(),
+        "pluginUpdate": plugin_update,
         "paired": bool(c.config["key"]),
         "server": c.config["server"],
         "online": online,
