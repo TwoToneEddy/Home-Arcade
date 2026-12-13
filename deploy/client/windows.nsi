@@ -20,6 +20,8 @@ Function LaunchClient
 FunctionEnd
 
 Section
+  ; Remove the previous version's files, so none of them are left behind.
+  RMDir /r "$INSTDIR\runtime"
   SetOutPath "$INSTDIR\runtime"
   File /r "${RUNTIME}/*"
   SetOutPath "$INSTDIR"

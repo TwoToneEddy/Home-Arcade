@@ -54,6 +54,13 @@ class AppUpdateTest(unittest.TestCase):
             with patch("requests.get", return_value=answer("9.9.9")):
                 self.assertIsNone(appupdate.offered("http://s", "windows"))
 
+    def test_newest_package_record_wins(self):
+        records = [unittest.mock.Mock(version=v) for v in ("0.1.28", "0.1.15", "junk")]
+        with patch.object(appupdate, "distributions", return_value=records):
+            self.assertEqual(appupdate.current(), "0.1.28")
+        with patch.object(appupdate, "distributions", return_value=[]):
+            self.assertEqual(appupdate.current(), "")
+
     def test_download_checks_the_checksum(self):
         body = b"installer"
 

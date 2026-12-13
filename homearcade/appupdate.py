@@ -11,7 +11,7 @@ import os
 import re
 import subprocess
 import tempfile
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import distributions
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +20,11 @@ import requests
 
 def current() -> str:
     """Return this app's version, such as "0.1.27", or "" if it is unknown."""
-    try:
-        return version("homearcade")
-    except PackageNotFoundError:
-        return ""
+    # Installers before v0.1.29 copied over the old files without removing them, so a Windows
+    # install can hold an old package record beside the current one. The newest is the real one.
+    found = [number(d.version) for d in distributions(name="homearcade")]
+    best = max(filter(None, found), default=None)
+    return ".".join(map(str, best)) if best else ""
 
 
 def number(text: Any) -> tuple[int, ...] | None:
