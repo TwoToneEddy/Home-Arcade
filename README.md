@@ -186,10 +186,10 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.27` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.28` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.27
+git tag v0.1.28
 git push origin v0.1.27
 ```
 
