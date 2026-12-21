@@ -373,7 +373,21 @@ function Panel() {
   </>;
 }
 
-export default definePlugin(() => ({
+// An uninstall can finish after the panel has closed. Remove its Steam shortcut then too,
+// so the game leaves the library without reopening Home Arcade.
+async function watchUninstalls() {
+  try {
+    const job = await status();
+    if (job && job.action === "uninstall" && job.state !== "working" && job.state !== "error"
+        && job.account === account()) await finish(job);
+  } catch { /* the panel reports problems when it opens */ }
+}
+
+export default definePlugin(() => {
+  const timer = window.setInterval(() => void watchUninstalls(), 3000);
+  return {
   name:"Home Arcade", titleView:<span>Home Arcade</span>, content:<Panel/>,
+  onDismount() { window.clearInterval(timer); },
   icon:<svg width="1em" height="1em" style={{display:"block",flexShrink:0}} aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor"><path d="M2 19 10 4h4l8 15h-4l-6-11-6 11zm7 0 3-6 3 6z"/></svg>
-}));
+};
+});
