@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import os
 from pathlib import Path, PurePosixPath
 import platform
@@ -12,16 +12,21 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 import zipfile
 
 import requests
 from filelock import FileLock
 
-from .common import digest, inside, relative
-from .models import Game, Report
+from .appupdate import number
+from .common import digest, inside, read_json, relative, write_json
+from .models import Engine, Game, Report
 
 LONGSHOT = "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.0.0/longshot-builder-v4.0.0-"
-LANTERN = "https://github.com/Awakenchan/LanternEngine/releases/download/v0.9.43/LanternEngine-v0.9.43-"
+LANTERN_VERSION = "0.9.43"
+LANTERN_RELEASES = "https://github.com/Awakenchan/LanternEngine/releases/download/"
+LANTERN = f"{LANTERN_RELEASES}v{LANTERN_VERSION}/LanternEngine-v{LANTERN_VERSION}-"
 # Hashes from Longshot's release SHA256SUMS and GitHub's Lantern release asset digests.
 ASSETS = {
     "longshot": {
@@ -45,6 +50,15 @@ ASSETS = {
         ),
     },
 }
+# The Lantern Engine release for games whose server has not chosen one.
+LANTERN_DEFAULT: Engine = {
+    "version": LANTERN_VERSION,
+    "assets": {system: list(asset) for system, asset in ASSETS["lantern"].items()},
+}
+# The program that each system starts, which a usable release must contain.
+LANTERN_PROGRAMS = {"windows": "engine/out/bb-start.exe", "linux": "lantern.sh"}
+# How often the server looks for new releases, and retries any download that failed.
+STORE_CHECK_SECONDS = 3600
 # These runtimes always save to a fixed place, so no detection is needed.
 SAVE_RULES = {
     "longshot": "GAME/.homearcade/profile/saves/save",
@@ -140,44 +154,195 @@ def game_input(kind: str, files: Iterable[str]) -> str:
     return "" if path == Path(".") else path.as_posix()
 
 
-def artifact(cache: Path, url: str, sha: str, report: Report) -> Path:
-    """Return a verified runtime download from the cache, fetching or resuming it if needed."""
+def artifact(
+    cache: Path,
+    url: str,
+    sha: str,
+    report: Report,
+    server: Callable[..., requests.Response] | None = None,
+) -> Path:
+    """Return a verified runtime download from the cache, fetching or resuming it if needed.
+
+    server sends a request to the Home Arcade server, which keeps its own copies. It is tried
+    first, so installs keep working if the official download is offline or gone.
+    """
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / sha
     with FileLock(cache / (sha + ".lock")):
         if path.is_file() and digest(path) == sha:
             return path
         part = path.with_suffix(".part")
+        if server:
+            report("Downloading the runtime from your server…")
+            try:
+                download(
+                    lambda headers: server(
+                        "GET", f"/api/runtimes/{sha}", headers=headers, stream=True
+                    ),
+                    part,
+                    sha,
+                )
+            except (requests.RequestException, ValueError):
+                # It has no copy yet, or is an older version. Any partial download is resumed.
+                pass
+            else:
+                part.replace(path)
+                return path
         report("Downloading the official runtime…")
-        start = part.stat().st_size if part.exists() else 0
-        with requests.get(
-            url,
-            stream=True,
-            timeout=(10, 90),
-            headers={"Range": f"bytes={start}-"} if start else {},
-        ) as response:
-            # 416 means there is nothing left to download after the bytes we already have.
-            if response.status_code == 416:
-                if digest(part) == sha:
-                    part.replace(path)
-                    return path
-                part.unlink()
-                raise ValueError("Runtime download changed. Retry installation.")
-            response.raise_for_status()
-            # A server may ignore the range and send the whole file, so only append to a 206.
-            append = start and response.status_code == 206
-            if append and not response.headers.get("Content-Range", "").startswith(
-                f"bytes {start}-"
-            ):
-                raise ValueError("Invalid runtime download range")
-            with part.open("ab" if append else "wb") as out:
-                for block in response.iter_content(1024**2):
-                    out.write(block)
-        if digest(part) != sha:
-            part.unlink()
-            raise ValueError("Runtime checksum does not match the official release")
+        download(
+            lambda headers: requests.get(
+                url, stream=True, timeout=(10, 90), headers=headers
+            ),
+            part,
+            sha,
+        )
         part.replace(path)
     return path
+
+
+def download(
+    send: Callable[[dict[str, str]], requests.Response], part: Path, sha: str
+) -> None:
+    """Fetch or resume a download into part and verify it. send makes the request."""
+    start = part.stat().st_size if part.exists() else 0
+    if start and digest(part) == sha:
+        return
+    with send({"Range": f"bytes={start}-"} if start else {}) as response:
+        # 416 means there is nothing left to download, yet the checksum above was wrong.
+        if response.status_code == 416:
+            part.unlink()
+            raise ValueError("Runtime download changed. Retry installation.")
+        response.raise_for_status()
+        # A server may ignore the range and send the whole file, so only append to a 206.
+        append = start and response.status_code == 206
+        if append and not response.headers.get("Content-Range", "").startswith(
+            f"bytes {start}-"
+        ):
+            raise ValueError("Invalid runtime download range")
+        with part.open("ab" if append else "wb") as out:
+            for block in response.iter_content(1024**2):
+                out.write(block)
+    if digest(part) != sha:
+        part.unlink()
+        raise ValueError("Runtime checksum does not match the official release")
+
+
+def assets(game: Game) -> dict[str, list[str]]:
+    """Return the [URL, SHA-256] of the runtime that a game uses, for each system."""
+    if game["runtime"] == "lantern":
+        return game.get("engine", LANTERN_DEFAULT)["assets"]
+    return {system: list(asset) for system, asset in ASSETS[game["runtime"]].items()}
+
+
+def latest_lantern() -> Engine:
+    """Ask GitHub for the newest stable Lantern Engine release. Betas are left out."""
+    response = requests.get(
+        "https://api.github.com/repos/Awakenchan/LanternEngine/releases/latest", timeout=10
+    )
+    response.raise_for_status()
+    release = response.json()
+    version = str(release["tag_name"]).removeprefix("v")
+    if not number(version):
+        raise ValueError("Unrecognized Lantern Engine version")
+    found = {a["name"]: a for a in release["assets"]}
+    result: Engine = {"version": version, "assets": {}}
+    for system, suffix in (("windows", "win64.zip"), ("linux", "linux-x64.tar.gz")):
+        asset = found[f"LanternEngine-v{version}-{suffix}"]
+        url, sha = asset["browser_download_url"], str(asset["digest"]).removeprefix("sha256:")
+        if not url.startswith(LANTERN_RELEASES) or not re.fullmatch("[0-9a-f]{64}", sha):
+            raise ValueError("Unrecognized Lantern Engine download")
+        result["assets"][system] = [url, sha]
+    return result
+
+
+class Store:
+    """The server's own copies of the runtimes that its library uses, for every system.
+
+    Copies are named after their checksums and never deleted, so a game can go back to an older
+    release. lantern.json lists the Lantern Engine releases that have been stored.
+    """
+
+    def __init__(self, folder: Path, games: Callable[[], Iterable[Game]]) -> None:
+        self.folder = folder
+        # Returns the published games that need a runtime.
+        self.games = games
+        self.wake = threading.Event()
+        # The newest Lantern Engine release seen on GitHub since the server started.
+        self.latest: Engine | None = None
+
+    def start(self) -> None:
+        threading.Thread(target=self.run, daemon=True, name="runtime-store").start()
+
+    def notify(self) -> None:
+        """Say that a game may need a runtime that is not stored yet."""
+        self.wake.set()
+
+    def path(self, sha: str) -> Path | None:
+        """Return the stored copy with this checksum, if there is one."""
+        path = self.folder / sha
+        return path if re.fullmatch("[0-9a-f]{64}", sha) and path.is_file() else None
+
+    def complete(self, game: Game) -> bool:
+        """Return whether a game's runtime is stored for every system."""
+        return all(self.path(sha) for _, sha in assets(game).values())
+
+    def versions(self) -> list[Engine]:
+        """Return the Lantern Engine releases to choose from, newest first."""
+        known = {e["version"]: e for e in read_json(self.folder / "lantern.json", [])}
+        for engine in (LANTERN_DEFAULT, self.latest):
+            if engine:
+                known.setdefault(engine["version"], engine)
+        return sorted(known.values(), key=lambda e: number(e["version"]), reverse=True)
+
+    def newer(self, game: Game) -> str | None:
+        """Return the newest Lantern Engine version if it is newer than the game's."""
+        newest = self.versions()[0]["version"]
+        used = game.get("engine", LANTERN_DEFAULT)["version"]
+        return newest if number(newest) > number(used) else None
+
+    def add(self, engine: Engine) -> None:
+        """Store a Lantern Engine release, after checking that we can install and start it."""
+        for system, (url, sha) in engine["assets"].items():
+            archive = artifact(self.folder, url, sha, lambda _: None)
+            with tempfile.TemporaryDirectory(dir=self.folder) as temp:
+                unpack_lantern(archive, Path(temp), system)
+                if not (Path(temp) / LANTERN_PROGRAMS[system]).is_file():
+                    raise ValueError(
+                        "This Lantern Engine release is packaged differently. "
+                        "Home Arcade needs an update to support it."
+                    )
+        with FileLock(self.folder / "lantern.lock"):
+            listing = self.folder / "lantern.json"
+            known = read_json(listing, [])
+            if all(e["version"] != engine["version"] for e in known):
+                write_json(listing, [*known, engine])
+
+    def fill(self) -> None:
+        """Download any missing copies, and look for a new Lantern Engine release."""
+        games = list(self.games())
+        for game in games:
+            for system, (url, sha) in assets(game).items():
+                if self.path(sha):
+                    continue
+                try:
+                    artifact(self.folder, url, sha, lambda _: None)
+                except (requests.RequestException, ValueError, OSError) as error:
+                    print(f"Could not store {game['runtime']} for {system}: {error}", flush=True)
+        if any(game["runtime"] == "lantern" for game in games):
+            try:
+                self.latest = latest_lantern()
+            except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+                print(f"Could not check for a new Lantern Engine: {error}", flush=True)
+
+    def run(self) -> None:
+        while True:
+            self.wake.clear()
+            try:
+                self.fill()
+            except Exception as error:
+                # This thread must outlive any one failure, such as a busy database.
+                print(f"Could not check stored runtimes: {error}", flush=True)
+            self.wake.wait(STORE_CHECK_SECONDS)
 
 
 def unpack_lantern(archive: Path, target: Path, system: str) -> None:
@@ -243,14 +408,21 @@ def native_system() -> str:
     return "windows" if os.name == "nt" else "linux"
 
 
-def install(game: Game, dest: Path, state: Path, cache: Path, report: Report) -> None:
+def install(
+    game: Game,
+    dest: Path,
+    state: Path,
+    cache: Path,
+    report: Report,
+    server: Callable[..., requests.Response] | None = None,
+) -> None:
     """Set up the runtime for an installed game, inside its .homearcade folder."""
     kind = game["runtime"]
     system = native_system()
-    url, sha = ASSETS[kind][system]
+    url, sha = assets(game)[system]
     root = inside(dest, ".homearcade")
     root.mkdir(exist_ok=True)
-    asset = artifact(cache, url, sha, report)
+    asset = artifact(cache, url, sha, report, server)
     if kind == "longshot":
         program = root / ("Longshot.exe" if system == "windows" else "Longshot")
         shutil.copyfile(asset, program)

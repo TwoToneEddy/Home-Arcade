@@ -169,6 +169,14 @@ def create_app(
     app.register_blueprint(pairing.routes())
     # main() starts its background thread.
     drive = app.extensions["drive"] = Drive(db, saves)
+    runtime_store = app.extensions["runtimes"] = runtimes.Store(
+        state / "runtimes",
+        lambda: [
+            g
+            for row in rows("SELECT data FROM games")
+            if (g := json.loads(row["data"])).get("runtime") in runtimes.ASSETS
+        ],
+    )
 
     def rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         """Run a query on its own connection and return every row as a dict."""
@@ -573,7 +581,7 @@ def create_app(
         Publishing checks the form, extracts an archive if one was chosen, records the checksum
         of every file and saves the result under a new revision. Clients then see an update.
         """
-        g = game(gid) if gid else {}
+        g = previous = game(gid) if gid else {}
         if request.method == "GET":
             history = rows("SELECT * FROM saves WHERE game=? ORDER BY id DESC", gid)
             head = rows("SELECT id FROM heads WHERE game=?", gid)
@@ -583,6 +591,11 @@ def create_app(
                 roots=roots,
                 history=history,
                 head=head[0]["id"] if head else None,
+                stored=g.get("runtime") in runtimes.ASSETS
+                and runtime_store.complete(g),
+                engines=runtime_store.versions() if g.get("runtime") == "lantern" else [],
+                engine=g.get("engine", runtimes.LANTERN_DEFAULT)["version"],
+                newer_engine=g.get("runtime") == "lantern" and runtime_store.newer(g),
             )
         progress_key = None
         try:
@@ -610,6 +623,8 @@ def create_app(
                     if f.get(k)
                 },
             }
+            if runtime == "lantern":
+                g["engine"] = previous.get("engine", runtimes.LANTERN_DEFAULT)
             if not (g["name"] and g["version"] and 0 <= g["root"] < len(roots)):
                 raise ValueError("Enter a name, version and valid library")
             archive = f.get("archive", "")
@@ -697,6 +712,7 @@ def create_app(
                         "REPLACE INTO games VALUES(?,?,?)",
                         (gid, json.dumps(g), json.dumps(files)),
                     )
+            runtime_store.notify()
             if delete_source:
                 try:
                     current = archive_source(archive).stat()
@@ -796,6 +812,14 @@ def create_app(
         if not path.is_file():
             abort(404)
         return send_file(path, conditional=True)
+
+    @app.get("/api/runtimes/<sha>")
+    def stored_runtime(sha: str) -> ResponseReturnValue:
+        """Send this server's copy of a Longshot or Lantern Engine release."""
+        path = runtime_store.path(sha)
+        if not path:
+            abort(404)
+        return send_file(path, mimetype="application/octet-stream", conditional=True)
 
     @app.route("/api/<gid>/saves", methods=["GET", "POST"])
     def save_rules(gid: str) -> ResponseReturnValue:
@@ -904,6 +928,33 @@ def create_app(
             download_name=f"{gid}-save-{rev}.zip",
         )
 
+    @app.post("/engine/<gid>")
+    def choose_engine(gid: str) -> ResponseReturnValue:
+        """Store a Lantern Engine release and offer it to devices as an update to the game."""
+        if game(gid).get("runtime") != "lantern":
+            abort(404)
+        version = request.form.get("version")
+        engine = next((e for e in runtime_store.versions() if e["version"] == version), None)
+        if not engine:
+            abort(400)
+        try:
+            runtime_store.add(engine)
+        except (requests.RequestException, ValueError, OSError, zipfile.BadZipFile, tarfile.TarError) as error:
+            flash(f"Lantern Engine was not changed. {error}", "engine")
+            return redirect(url_for("edit", gid=gid, _anchor="engine"))
+        with closing(sqlite3.connect(db)) as con, con:
+            # Read it again under the write lock, as it may have been published during the download.
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT data FROM games WHERE id=?", (gid,)).fetchone()
+            g = json.loads(row[0]) if row else {}
+            if g.get("runtime") != "lantern":
+                abort(404)
+            # A new revision makes devices offer the change as a normal update.
+            g.update(engine=engine, revision=uuid.uuid4().hex)
+            con.execute("UPDATE games SET data=? WHERE id=?", (json.dumps(g), gid))
+        flash(f"Now using Lantern Engine {version}. Choose Install update on each device.", "engine")
+        return redirect(url_for("edit", gid=gid, _anchor="engine"))
+
     @app.post("/history/<gid>/upload")
     def upload_saves(gid: str) -> ResponseReturnValue:
         """Add a folder of Bloodborne saves from the browser and make it the current save.
@@ -986,6 +1037,7 @@ def main() -> None:
         os.getenv("HOMEARCADE_IMPORTS"),
     )
     app.extensions["drive"].start()
+    app.extensions["runtimes"].start()
     advertise(args.port)
     serve(app, host=args.bind, port=args.port, max_request_body_size=512 * 1024**2)
 

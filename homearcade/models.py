@@ -11,6 +11,13 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 
+class Engine(TypedDict):
+    """A Lantern Engine release."""
+
+    version: str
+    assets: dict[str, list[str]]  # "windows" and "linux" -> [URL, SHA-256].
+
+
 class Game(TypedDict, total=False):
     """A published library entry, as stored by the server and sent to clients."""
 
@@ -20,6 +27,7 @@ class Game(TypedDict, total=False):
     revision: str  # A new random value each time the game is published.
     description: str
     runtime: str  # "windows", "longshot" or "lantern". Missing in old entries: "windows".
+    engine: Engine  # The Lantern Engine release to run it with. Missing in old entries.
     root: int  # Index into the server's list of library folders.
     folder: str  # Game folder, relative to that library folder.
     exe: str  # Relative to the game folder. Empty for non-Windows runtimes.

@@ -126,12 +126,16 @@ The server needs space for extraction and permission to create a folder at the l
 
 ### Longshot and Lantern Engine
 
-Choose **Add game**, enter the folder holding your own game files on the server HDD, and choose **Launch method**. The executable field disappears for these two methods. Publish the entry as usual. The client copies the game data through the normal verified download, then fetches the official x86-64 runtime for its operating system. First setup needs internet access. Subsequent installs can reuse verified runtime downloads.
+Choose **Add game**, enter the folder holding your own game files on the server HDD, and choose **Launch method**. The executable field disappears for these two methods. Publish the entry as usual. The client copies the game data through the normal verified download, then fetches the x86-64 runtime for its operating system from your server, or from the official release if the server has no copy yet.
+
+From v0.1.32, publishing one of these games makes the server download and keep its own copy of the official Windows and Linux runtimes, so later installs don't depend on the original download staying online. The game's page shows when both are stored. If a download fails, the server tries again every hour. Copies are kept in `runtimes` in the server's data directory, and clients check them against the official checksums. Clients older than v0.1.32 always use the official download.
+
+For Lantern Engine, the server also looks for new stable releases every hour. Bloodborne's page shows when one is available. Choose it under **Change version**, then **Use this version**. The server downloads it, checks that it can be installed and offers it to every device as a normal **Install update**. You can go back to an earlier version the same way. Saves are kept, but a save written by a newer version may not suit an older one. Update the clients to v0.1.32 first, as older ones ignore the choice.
 
 | Launch method | What belongs in the server folder | What happens on the client |
 | --- | --- | --- |
 | Longshot | One supported `.nup` or `.nx`, or one dump containing both `romfs/` and `exefs/`. | Runs the official v4.0.0 builder locally, using its Windows executable or native Linux binary. The first build may take 10–20 minutes or longer. Home Arcade keeps a dedicated profile and launches the resulting game through Longshot. |
-| Lantern Engine by Awaken | Your Bloodborne CUSA03173 dump with update 1.09 and one game folder containing `eboot.bin`. | Installs the official v0.9.43 Windows or Linux package and passes the local game folder to its native launch command. Linux requires Vulkan and a system `python3`. |
+| Lantern Engine by Awaken | Your Bloodborne CUSA03173 dump with update 1.09 and one game folder containing `eboot.bin`. | Installs the official Windows or Linux package, v0.9.43 unless you choose another version on the game's page, and passes the local game folder to its native launch command. Linux requires Vulkan and a system `python3`. |
 
 Home Arcade selects save directories for both methods and syncs them through the existing save history. For a failed Longshot build, the client reports the location of `runtime-setup.log`. Check game-version and hardware requirements in the upstream guides. [Longshot installation](https://longshot.magicbean.dev/install/) · [Longshot build options](https://longshot.magicbean.dev/settings/advanced/) · [Lantern Engine](https://github.com/Awakenchan/LanternEngine)
 
@@ -186,11 +190,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.31` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.32` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.31
-git push origin v0.1.31
+git tag v0.1.32
+git push origin v0.1.32
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.

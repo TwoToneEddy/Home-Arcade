@@ -16,7 +16,7 @@ import requests
 import vdf
 from werkzeug.serving import make_server
 
-from homearcade import client
+from homearcade import client, runtimes
 from homearcade.common import digest, read_json
 from homearcade.server import create_app
 from homearcade.sync import synchronize
@@ -386,6 +386,131 @@ class LibraryWorkflow(unittest.TestCase):
         synchronize(self.c.api, state, dest, g)
         self.assertEqual((target / "SPRJ0005/userdata0010").read_bytes(), b"later")
         self.assertIn(f"Restore #{first}".encode(), self.admin.get("/edit/" + g["id"]).data)
+
+    def test_server_keeps_runtime_copies(self):
+        store = self.http.app.extensions["runtimes"]
+        content = b"runtime release" * 1000
+        sha = hashlib.sha256(content).hexdigest()
+        url = "https://example.invalid/runtime"
+        cache = self.root / "runtime-cache"
+
+        def official(*args, **kwargs):
+            response = requests.Response()
+            response.status_code = 200
+            response.raw = io.BytesIO(content)
+            return response
+
+        def fetch():
+            return runtimes.artifact(cache, url, sha, lambda _: None, self.c.api)
+
+        lantern = {"runtime": "lantern", "engine": {"version": "1.0.0", "assets": {"linux": [url, sha]}}}
+        # Nothing is fetched for a library with no such games.
+        with patch.object(runtimes.requests, "get", side_effect=AssertionError):
+            store.fill()
+        self.assertFalse(store.complete(lantern))
+        # A client falls back to the official download if the server has no copy.
+        with patch.object(runtimes.requests, "get", side_effect=official) as get:
+            self.assertEqual(fetch().read_bytes(), content)
+            get.assert_called_once()
+        store.games = lambda: [lantern]
+        with patch.object(runtimes, "latest_lantern", side_effect=requests.ConnectionError):
+            with patch.object(runtimes.requests, "get", side_effect=requests.ConnectionError):
+                store.fill()
+            self.assertFalse(store.complete(lantern))
+            with patch.object(runtimes.requests, "get", side_effect=official):
+                store.fill()
+            self.assertTrue(store.complete(lantern))
+        # The server's copy is enough once the official one has gone, including to resume.
+        with patch.object(runtimes.requests, "get", side_effect=AssertionError):
+            (cache / sha).unlink()
+            self.assertEqual(fetch().read_bytes(), content)
+            (cache / sha).unlink()
+            (cache / (sha + ".part")).write_bytes(content[:100])
+            self.assertEqual(fetch().read_bytes(), content)
+        # A damaged copy is refused, and the official download is used instead.
+        (store.folder / sha).write_bytes(b"damaged")
+        (cache / sha).unlink()
+        with patch.object(runtimes.requests, "get", side_effect=official):
+            self.assertEqual(fetch().read_bytes(), content)
+        other = self.http.app.test_client()
+        self.assertEqual(other.get("/api/runtimes/" + sha).status_code, 401)
+
+    def test_choose_lantern_version(self):
+        (self.source / "eboot.bin").write_bytes(b"game")
+        self.form.update(runtime="lantern", exe="", saves="")
+        page = "/edit/" + self.gid
+        self.assertEqual(self.admin.post(page, data=self.form).status_code, 302)
+        store = self.http.app.extensions["runtimes"]
+
+        def release(version, entry="lantern.sh"):
+            """Build a release in both formats and a stand-in for GitHub that serves it."""
+            files = {}
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("BloodbornePC\\engine\\out\\bb-start.exe", version)
+            files["win64.zip"] = buf.getvalue()
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                info = tarfile.TarInfo("LanternEngine/" + entry)
+                info.size, info.mode = len(version), 0o755
+                tar.addfile(info, io.BytesIO(version.encode()))
+            files["linux-x64.tar.gz"] = buf.getvalue()
+            base = f"{runtimes.LANTERN_RELEASES}v{version}/LanternEngine-v{version}-"
+            listing = {"tag_name": "v" + version, "assets": [
+                {"name": f"LanternEngine-v{version}-{suffix}", "browser_download_url": base + suffix,
+                 "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+                for suffix, data in files.items()
+            ]}
+
+            def get(url, **kwargs):
+                response = requests.Response()
+                response.status_code = 200
+                response.raw = io.BytesIO(
+                    json.dumps(listing).encode() if "api.github.com" in url
+                    else files[url.removeprefix(base)]
+                )
+                return response
+            return patch.object(runtimes.requests, "get", side_effect=get)
+
+        def choose(version):
+            return self.admin.post("/engine/" + self.gid, data={"csrf": self.csrf, "version": version},
+                                   follow_redirects=True)
+
+        def installed():
+            return (self.dest / ".homearcade/lantern/lantern.sh").read_text()
+
+        self.assertEqual(choose("0.10.0").status_code, 400)
+        with release("0.10.0"):
+            store.latest = runtimes.latest_lantern()
+            self.assertIn(b"0.10.0 is available", self.admin.get(page).data)
+            self.assertIn(b"Now using Lantern Engine 0.10.0", choose("0.10.0").data)
+        self.assertNotIn(b"is available", self.admin.get(page).data)
+        with (
+            patch.object(runtimes, "native_system", return_value="linux"),
+            patch.object(runtimes.requests, "get", side_effect=AssertionError),
+        ):
+            self.install()
+            self.assertEqual(installed(), "0.10.0")
+            save = self.dest / ".homearcade/user/savedata/1/slot"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(b"hunter")
+            with release("0.11.0"):
+                store.latest = runtimes.latest_lantern()
+                choose("0.11.0")
+            self.install()
+            self.assertEqual(installed(), "0.11.0")
+            # Publishing again keeps the version, and going back needs no download.
+            self.admin.post(page, data=self.form)
+            self.assertIn(b"Version 0.11.0", self.admin.get(page).data)
+            choose("0.10.0")
+            self.install()
+            self.assertEqual(installed(), "0.10.0")
+            self.assertEqual(save.read_bytes(), b"hunter")
+        # A release that Home Arcade could not start is refused, and the game is left alone.
+        with release("0.12.0", entry="renamed.sh"):
+            store.latest = runtimes.latest_lantern()
+            self.assertIn(b"packaged differently", choose("0.12.0").data)
+        self.assertIn(b"Version 0.10.0", self.admin.get(page).data)
 
     def test_choose_save_folder(self):
         from homearcade.sync import anchors, locations, rule_for
@@ -1035,7 +1160,6 @@ class LibraryWorkflow(unittest.TestCase):
     def test_longshot_is_built_at_final_path_and_synced(self):
         from subprocess import CompletedProcess
 
-        from homearcade import runtimes
         from homearcade.sync import directories
 
         (self.source / "own game.nup").write_bytes(b"local source fixture")

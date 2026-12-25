@@ -490,7 +490,9 @@ class Client:
                     dest.replace(backup)
                 stage.replace(dest)
                 if game.get("runtime", "windows") != "windows":
-                    runtimes.install(game, dest, state, HOME / "runtime-cache", report)
+                    runtimes.install(
+                        game, dest, state, HOME / "runtime-cache", report, self.api
+                    )
                 for p in game["prerequisites"]:
                     report("Installing " + p["exe"])
                     code = steam.run_exe(
