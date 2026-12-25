@@ -491,7 +491,8 @@ class Client:
                 stage.replace(dest)
                 if game.get("runtime", "windows") != "windows":
                     runtimes.install(
-                        game, dest, state, HOME / "runtime-cache", report, self.api
+                        game, dest, state, HOME / "runtime-cache", report, self.api,
+                        handheld=live_steam,
                     )
                 for p in game["prerequisites"]:
                     report("Installing " + p["exe"])

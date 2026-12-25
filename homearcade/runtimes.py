@@ -58,6 +58,8 @@ LANTERN_DEFAULT: Engine = {
 # Artwork that comes with the game itself.
 LANTERN_ART = {"banner": "sce_sys/pic1.png", "icon": "sce_sys/icon0.png"}
 # The program that each system starts, which a usable release must contain.
+# The output resolution a new Decky install starts with. Lantern Engine's own default is 1920x1080.
+LANTERN_HANDHELD_OUTPUT = "1920x1200"
 LANTERN_PROGRAMS = {"windows": "engine/out/bb-start.exe", "linux": "lantern.sh"}
 # How often the server looks for new releases, and retries any download that failed.
 STORE_CHECK_SECONDS = 3600
@@ -417,8 +419,13 @@ def install(
     cache: Path,
     report: Report,
     server: Callable[..., requests.Response] | None = None,
+    *,
+    handheld: bool = False,
 ) -> None:
-    """Set up the runtime for an installed game, inside its .homearcade folder."""
+    """Set up the runtime for an installed game, inside its .homearcade folder.
+
+    handheld is for installs made by Decky, which start at a handheld's screen resolution.
+    """
     kind = game["runtime"]
     system = native_system()
     url, sha = assets(game)[system]
@@ -467,6 +474,16 @@ def install(
         engine.mkdir()
         report("Installing Lantern Engine…")
         unpack_lantern(asset, engine, system)
+        # Lantern Engine keeps its settings beside its folder. Leave the player's own alone.
+        settings = root / "lantern.ini"
+        defaults = engine / "engine/lantern.default.ini"
+        if handheld and defaults.is_file() and not settings.exists():
+            text = re.sub(
+                r"(?m)^output_res=.*$",
+                f"output_res={LANTERN_HANDHELD_OUTPUT}",
+                defaults.read_text(encoding="utf-8"),
+            )
+            settings.write_text(text, encoding="utf-8")
 
 
 def play(game: Game, dest: Path) -> int:

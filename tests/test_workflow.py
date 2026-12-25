@@ -558,6 +558,36 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertIn(b"packaged differently", choose("0.12.0").data)
         self.assertIn(b"Version 0.10.0", self.admin.get(page).data)
 
+    def test_lantern_resolution_on_decky(self):
+        archive = self.root / "lantern.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, data in {
+                "lantern.sh": b"",
+                "engine/lantern.default.ini": b"upscaler=fsr\noutput_res=1920x1080\nfullscreen=1\n",
+            }.items():
+                info = tarfile.TarInfo("LanternEngine/" + name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        settings = self.dest / ".homearcade/lantern.ini"
+        self.dest.mkdir(parents=True)
+
+        def install(handheld):
+            with (
+                patch.object(runtimes, "native_system", return_value="linux"),
+                patch.object(runtimes, "artifact", return_value=archive),
+            ):
+                runtimes.install({"runtime": "lantern"}, self.dest, self.state, self.root,
+                                 lambda message: None, handheld=handheld)
+
+        install(False)
+        self.assertFalse(settings.exists())
+        install(True)
+        self.assertEqual(settings.read_text(), "upscaler=fsr\noutput_res=1920x1200\nfullscreen=1\n")
+        # An update keeps what the player chose.
+        settings.write_text("output_res=1280x720\n")
+        install(True)
+        self.assertEqual(settings.read_text(), "output_res=1280x720\n")
+
     def test_choose_save_folder(self):
         from homearcade.sync import anchors, locations, rule_for
 

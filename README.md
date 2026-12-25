@@ -137,6 +137,8 @@ For Lantern Engine, the server also looks for new stable releases every hour. Bl
 | Longshot | One supported `.nup` or `.nx`, or one dump containing both `romfs/` and `exefs/`. | Runs the official v4.0.0 builder locally, using its Windows executable or native Linux binary. The first build may take 10–20 minutes or longer. Home Arcade keeps a dedicated profile and launches the resulting game through Longshot. |
 | Lantern Engine by Awaken | Your Bloodborne CUSA03173 dump with update 1.09 and one game folder containing `eboot.bin`. | Installs the official Windows or Linux package, v0.9.43 unless you choose another version on the game's page, and passes the local game folder to its native launch command. Linux requires Vulkan and a system `python3`. |
 
+Bloodborne starts without Lantern Engine's launcher. Change its settings in the game with **L3 + R3**, or **Insert** on a keyboard. They are kept per device when the game updates. A new install from the Decky plugin starts at 1920×1200. XeSS is not available on Linux, because Lantern Engine only supports it on Windows.
+
 Home Arcade selects save directories for both methods and syncs them through the existing save history. For a failed Longshot build, the client reports the location of `runtime-setup.log`. Check game-version and hardware requirements in the upstream guides. [Longshot installation](https://longshot.magicbean.dev/install/) · [Longshot build options](https://longshot.magicbean.dev/settings/advanced/) · [Lantern Engine](https://github.com/Awakenchan/LanternEngine)
 
 ## Install the desktop client
@@ -190,11 +192,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.33` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.34` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.33
-git push origin v0.1.33
+git tag v0.1.34
+git push origin v0.1.34
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
