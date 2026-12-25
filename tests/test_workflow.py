@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import tarfile
 import tempfile
 import threading
@@ -18,6 +19,7 @@ from werkzeug.serving import make_server
 from homearcade import client
 from homearcade.common import digest, read_json
 from homearcade.server import create_app
+from homearcade.sync import synchronize
 
 
 class LibraryWorkflow(unittest.TestCase):
@@ -320,6 +322,70 @@ class LibraryWorkflow(unittest.TestCase):
         self.install()
         self.c.sync(self.gid)
         self.assertEqual(save.read_bytes(), b"offline")
+
+    def test_upload_bloodborne_saves(self):
+        # The game's own ID differs from the one it saves under.
+        keys = b"INSTALL_DIR_SAVEDATA\0TITLE_ID\0"
+        values = b"CUSA00207\0\0\0CUSA03173\0\0\0"
+        sfo = struct.pack("<4s4I", b"\0PSF", 0x101, 52, 52 + len(keys), 2)
+        sfo += struct.pack("<HHIII", 0, 0x204, 10, 12, 0)
+        sfo += struct.pack("<HHIII", 21, 0x204, 10, 12, 12) + keys + values
+        game = self.source.parent / "CUSA03173"
+        (game / "sce_sys").mkdir(parents=True)
+        (game / "eboot.bin").write_bytes(b"game")
+        (game / "sce_sys/param.sfo").write_bytes(sfo)
+        form = {**self.form, "name": "Bloodborne", "folder": "CUSA03173", "exe": "",
+                "saves": "", "runtime": "lantern"}
+        self.assertEqual(self.admin.post("/edit/", data=form).status_code, 302)
+        g = next(g for g in self.c.api("GET", "/api/games").json() if g["name"] == "Bloodborne")
+        state, dest = self.root / "state", self.root / "bloodborne"
+        state.mkdir()
+
+        def upload(gid=g["id"], csrf=self.csrf, **files):
+            return self.admin.post(
+                f"/history/{gid}/upload",
+                data={"csrf": csrf, "saves": [
+                    (io.BytesIO(data), name) for name, data in files.items()
+                ]},
+                follow_redirects=True,
+            )
+
+        def head():
+            return self.c.api("GET", f"/api/{g['id']}/head").json()
+
+        # Nothing is stored when the saves are missing, incomplete or ambiguous.
+        base = "savedata/1/CUSA00207/SPRJ0005"
+        self.assertIn(b"No Bloodborne saves found", upload(**{base + "/userdata0000": b"x"}).data)
+        two = {base + "/userdata0010": b"x", "savedata/2/CUSA00207/SPRJ0005/userdata0010": b"y"}
+        self.assertIn(b"more than one set", upload(**two).data)
+        self.assertEqual(head(), 0)
+        self.assertEqual(upload(gid=self.gid, **{base + "/userdata0010": b"x"}).status_code, 404)
+        self.assertEqual(upload(csrf="wrong", **{base + "/userdata0010": b"x"}).status_code, 403)
+
+        # This device already has a different save, which must survive as a conflict copy.
+        target = dest / ".homearcade/user/savedata/1/CUSA00207"
+        (target / "SPRJ0005").mkdir(parents=True)
+        (target / "SPRJ0005/userdata0010").write_bytes(b"new game")
+        page = upload(**{
+            base + "/userdata0000": b"hunter",
+            base + "/userdata0010": b"slots",
+            base + ".sce_sys/param.bin": b"details",
+            "savedata/other.log": b"ignored",
+        })
+        self.assertIn(b"Added 3 save files", page.data)
+        first = head()
+        synchronize(self.c.api, state, dest, g)
+        self.assertEqual((target / "SPRJ0005/userdata0000").read_bytes(), b"hunter")
+        self.assertEqual((target / "SPRJ0005/userdata0010").read_bytes(), b"slots")
+        self.assertEqual((target / "SPRJ0005.sce_sys/param.bin").read_bytes(), b"details")
+        self.assertEqual(head(), first)
+        self.assertIn(b"Conflict copy", self.admin.get("/edit/" + g["id"]).data)
+
+        # The save folder alone works too, and replaces the save on a device that has synced.
+        upload(**{"SPRJ0005/userdata0010": b"later"})
+        synchronize(self.c.api, state, dest, g)
+        self.assertEqual((target / "SPRJ0005/userdata0010").read_bytes(), b"later")
+        self.assertIn(f"Restore #{first}".encode(), self.admin.get("/edit/" + g["id"]).data)
 
     def test_choose_save_folder(self):
         from homearcade.sync import anchors, locations, rule_for

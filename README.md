@@ -186,11 +186,11 @@ The panel shows the full install location for the selected game. It defaults to 
 
 ## Tagged releases
 
-To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.30` in `pyproject.toml`, run:
+To publish a release, push the project to your GitHub repository, then tag the commit you want to ship. For the current `project.version` of `0.1.31` in `pyproject.toml`, run:
 
 ```sh
-git tag v0.1.30
-git push origin v0.1.30
+git tag v0.1.31
+git push origin v0.1.31
 ```
 
 For subsequent releases, commit the new `project.version` first and use the matching `vMAJOR.MINOR.PATCH` tag. The local checkout directory can have any name. The workflow runs the integration suite on Windows and Ubuntu, builds and checks the installers, and starts the Compose service twice to check state persistence. A passing tag publishes a versioned Linux/amd64 server image at `ghcr.io/<owner>/<repository>:<tag>` plus a GitHub Release containing both desktop clients, the Decky plugin, the wheel and source distribution, Compose configuration and SHA-256 checksums. Pull requests and branch pushes run the checks without publishing. The workflow uses the repository’s GitHub token.
@@ -211,6 +211,10 @@ The client maps these names to Windows user folders or their counterparts under 
 Settings stay on the device that made them, because a PC and a Steam Deck usually need different ones. Files whose names contain `settings`, `gfx`, `graphics`, `input`, `keybind` or `rebind` aren't synced, such as `GFXSettings.Cronos-Win64-Shipping.xml` or `InputRebinding.sav`. Neither are Syncthing's own files (`.stfolder`, `.stversions`, `.stignore` and `*.sync-conflict-*`). Settings in older saves on the server aren't restored, so they don't overwrite a device's own.
 
 The launcher syncs before starting and after exiting. Offline changes are queued on disk. After an offline exit a background worker retries every 30 seconds. Opening the client, refreshing or launching again also retries. If another client advanced the server revision, the server retains the upload as a conflict copy and the client fetches the current save. Open the game's **Save history** and choose **Restore** to make an earlier copy current. Clients receive the restored copy on their next sync.
+
+### Upload Bloodborne saves
+
+To bring in saves from a Lantern Engine you already use, close the game, open Bloodborne's page on the server from that computer and choose **Save history → Add saves from this computer**. Select Lantern Engine's `savedata` folder, normally inside its `user` folder, or the `SPRJ0005` folder itself, then **Upload saves**. The upload becomes the current save, and devices fetch it on their next sync. Saves already in the history stay there. A device's own unsynced saves are kept as a conflict copy. If you use player profiles in Lantern Engine, choose one profile's folder at a time.
 
 ### Choose save folders on a client
 

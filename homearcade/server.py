@@ -52,7 +52,7 @@ from .common import SMALL_FILE_LIMIT, TAR_BATCH_FILES, advertise, digest, inside
 from .drive import Drive, DriveError
 from .models import Game, Manifest
 from .pairing import Pairing
-from .sync import MAX_UNPACKED, check_rule
+from .sync import MAX_UNPACKED, check_rule, locations
 
 
 def disk_size(size: int) -> str:
@@ -903,6 +903,47 @@ def create_app(
             as_attachment=True,
             download_name=f"{gid}-save-{rev}.zip",
         )
+
+    @app.post("/history/<gid>/upload")
+    def upload_saves(gid: str) -> ResponseReturnValue:
+        """Add a folder of Bloodborne saves from the browser and make it the current save.
+
+        Saves already in the history stay there, so this can be undone with Restore.
+        """
+        g = game(gid)
+        rule = runtimes.SAVE_RULES["lantern"]
+        if g.get("runtime") != "lantern" or rule not in locations(g):
+            abort(404)
+        tmp = saves / uuid.uuid4().hex
+        try:
+            sfo = inside(folder(g), f"{g['game_input']}/sce_sys/param.sfo".lstrip("/"))
+            if not sfo.is_file():
+                raise ValueError("The game's sce_sys/param.sfo is missing.")
+            # Browsers send each file's path within the chosen folder as its name.
+            files = {f.filename or "": f for f in request.files.getlist("saves")}
+            found = runtimes.lantern_saves(files, runtimes.lantern_save_id(sfo.read_bytes()))
+            with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                for name, target in found.items():
+                    with z.open(f"{rule}/{target}", "w") as out:
+                        shutil.copyfileobj(files[name].stream, out)
+            blob = digest(tmp)
+            tmp.replace(saves / blob)
+        except ValueError as error:
+            flash(str(error), "saves")
+            return redirect(url_for("edit", gid=gid, _anchor="history"))
+        finally:
+            tmp.unlink(missing_ok=True)
+        with closing(sqlite3.connect(db)) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT id FROM heads WHERE game=?", (gid,)).fetchone()
+            rev = con.execute(
+                "INSERT INTO saves(game,blob,parent,label) VALUES(?,?,?,'Added in browser')",
+                (gid, blob, row[0] if row else 0),
+            ).lastrowid
+            con.execute("REPLACE INTO heads VALUES(?,?)", (gid, rev))
+        drive.notify()
+        flash(f"Added {len(found)} save files as save #{rev}.", "saves")
+        return redirect(url_for("edit", gid=gid, _anchor="history"))
 
     @app.post("/restore/<gid>/<int:rev>")
     def restore(gid: str, rev: int) -> ResponseReturnValue:

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -15,7 +17,7 @@ import zipfile
 import requests
 from filelock import FileLock
 
-from .common import digest, inside
+from .common import digest, inside, relative
 from .models import Game, Report
 
 LONGSHOT = "https://git.magicbean.dev/MagicBeanDev/Longshot/releases/download/v4.0.0/longshot-builder-v4.0.0-"
@@ -48,6 +50,67 @@ SAVE_RULES = {
     "longshot": "GAME/.homearcade/profile/saves/save",
     "lantern": "GAME/.homearcade/user/savedata",
 }
+
+
+# Bloodborne's save folder, and the file in it that the game can't start without.
+LANTERN_SAVE = "SPRJ0005"
+LANTERN_SLOTS = "userdata0010"
+
+
+def lantern_save_id(sfo: bytes) -> str:
+    """Return the ID that Lantern Engine files saves under, from the game's param.sfo.
+
+    This can differ from the game's own ID. CUSA03173 saves under CUSA00207, for example.
+    """
+    try:
+        magic, _, keys, values, count = struct.unpack_from("<4s4I", sfo)
+        if magic != b"\0PSF":
+            raise ValueError
+        found = {}
+        for i in range(count):
+            key, _, size, _, value = struct.unpack_from("<HHIII", sfo, 20 + 16 * i)
+            name = sfo[keys + key : sfo.index(b"\0", keys + key)].decode()
+            if name in ("INSTALL_DIR_SAVEDATA", "TITLE_ID"):
+                data = sfo[values + value : values + value + size]
+                found[name] = data.split(b"\0")[0].decode("ascii")
+    except (struct.error, ValueError) as error:
+        raise ValueError("The game's sce_sys/param.sfo is damaged.") from error
+    gid = found.get("INSTALL_DIR_SAVEDATA") or found.get("TITLE_ID") or ""
+    if not re.fullmatch(r"[A-Z]{4}[0-9]{5}", gid):
+        raise ValueError("The game's sce_sys/param.sfo has no save ID.")
+    return gid
+
+
+def lantern_saves(names: Iterable[str], save_id: str) -> dict[str, str]:
+    """Pick the Bloodborne save files out of an uploaded folder.
+
+    Returns the path of each one below "savedata", keyed by its uploaded name. The upload can be
+    the save folder itself or any folder above it, but must hold only one set of saves.
+    """
+    paths = {name: PurePosixPath(name.replace("\\", "/")) for name in names}
+    folders = {p.parent for p in paths.values() if p.name == LANTERN_SLOTS}
+    if not folders:
+        raise ValueError(
+            f"No Bloodborne saves found. Choose the {LANTERN_SAVE} folder that holds {LANTERN_SLOTS}."
+        )
+    if len(folders) > 1:
+        raise ValueError(
+            "That folder holds more than one set of saves. Choose one of these: "
+            + ", ".join(sorted(map(str, folders)))
+        )
+    folder = folders.pop()
+    # Lantern Engine keeps the save's title and date in a second folder beside it.
+    details = folder.with_name(folder.name + ".sce_sys") if folder.name else None
+    target = f"1/{save_id}/{LANTERN_SAVE}"
+    result = {}
+    for name, path in paths.items():
+        if path.parent == folder and re.fullmatch(
+            r"(?:userdata|backup)[0-9]{4}|icon0\.png|(?:sce_)?param\.bin", path.name
+        ):
+            result[name] = f"{target}/{path.name}"
+        elif path.parent == details:
+            result[name] = f"{target}.sce_sys/{relative(path.name)}"
+    return result
 
 
 def game_input(kind: str, files: Iterable[str]) -> str:
