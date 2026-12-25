@@ -538,6 +538,15 @@ def create_app(
                 error="Could not import this Steam release. Try again or enter the title manually."
             ), 502
 
+    @app.post("/editor/import/grid/<int:game_id>")
+    def import_grid_metadata(game_id: int) -> ResponseReturnValue:
+        try:
+            return jsonify(metadata.import_grid(game_id, art_cache))
+        except (requests.RequestException, ValueError, OSError):
+            return jsonify(
+                error="Could not read that SteamGridDB page. Try again or enter the title manually."
+            ), 502
+
     @app.get("/editor/art/<filename>")
     def preview_art(filename: str) -> ResponseReturnValue:
         if (
@@ -692,9 +701,10 @@ def create_app(
                         raise ValueError(
                             "The game already contains a HomeArcade-Artwork folder."
                         )
-                    g.update(
-                        selection=selection, steam_appid=imported["id"], imported_art={}
-                    )
+                    g.update(selection=selection, imported_art={})
+                    # Games that aren't on Steam have no ID.
+                    if imported["id"]:
+                        g["steam_appid"] = imported["id"]
                     for slot, filename in imported["art"].items():
                         # Artwork chosen by the user wins over the imported version.
                         if slot in g["art"]:
@@ -706,6 +716,11 @@ def create_app(
                             # The cached file is named after its checksum, so it needs no hashing.
                             filename[:-4],
                         ]
+                if runtime == "lantern":
+                    for slot, name in runtimes.LANTERN_ART.items():
+                        name = f"{g['game_input']}/{name}".lstrip("/")
+                        if name in files:
+                            g["art"].setdefault(slot, name)
                 commit_files()
                 with closing(sqlite3.connect(db)) as con, con:
                     con.execute(

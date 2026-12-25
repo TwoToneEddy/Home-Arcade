@@ -18,6 +18,14 @@ from .common import atomic
 
 GRID = "https://www.steamgriddb.com"
 CDN = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps"
+GRID_CDN = "https://cdn2.steamgriddb.com"
+# Why an image might be unusable. Importing carries on without it.
+IMAGE_ERRORS = (
+    requests.RequestException,
+    OSError,
+    ValueError,
+    Image.DecompressionBombError,
+)
 SLOTS = ("cover", "banner", "logo", "icon")
 
 
@@ -36,18 +44,24 @@ def search(term: str) -> list[dict[str, Any]]:
     ][:10]
 
 
-def grid_match(game_id: int) -> list[dict[str, Any]]:
-    """Find the Steam release that a SteamGridDB game page belongs to.
-
-    This reads the page title, searches Steam for it, then keeps the result that SteamGridDB
-    itself links back to the same page.
-    """
+def grid_page(game_id: int) -> tuple[str, str]:
+    """Read a game's title and the address of its cover thumbnail from its SteamGridDB page."""
     page = requests.get(f"{GRID}/game/{game_id}", timeout=8)
     page.raise_for_status()
     title = re.search(r"<title>(.*?) - SteamGridDB</title>", page.text, re.DOTALL)
     if not title:
         raise ValueError("Could not read the SteamGridDB game title.")
-    name = html.unescape(title[1]).strip()
+    cover = re.search(re.escape(GRID_CDN) + r"/thumb/[0-9a-f]{32}\.(?:jpg|png|webp)", page.text)
+    return html.unescape(title[1]).strip(), cover[0] if cover else ""
+
+
+def grid_match(game_id: int) -> list[dict[str, Any]]:
+    """Find the Steam release that a SteamGridDB game page belongs to.
+
+    This searches Steam for the page's title, then keeps the result that SteamGridDB itself
+    links back to the same page. A game that isn't on Steam is returned with a "grid" ID.
+    """
+    name, _ = grid_page(game_id)
     for item in search(name):
         link = requests.head(f"{GRID}/steam/{item['id']}", timeout=5)
         if (
@@ -55,9 +69,26 @@ def grid_match(game_id: int) -> list[dict[str, Any]]:
             == f"/game/{game_id}"
         ):
             return [item]
-    raise ValueError(
-        f"No linked Steam release found for {name}. Try searching by title."
-    )
+    return [{"grid": game_id, "name": name}]
+
+
+def import_grid(game_id: int, cache: Path) -> dict[str, Any]:
+    """Fetch the title and cover of a game that isn't on Steam from its SteamGridDB page.
+
+    The page shows a thumbnail. The full cover has the same name, but may be another format.
+    Other artwork needs a SteamGridDB account, so it is left out.
+    """
+    name, thumb = grid_page(game_id)
+    art = {}
+    if thumb:
+        full = thumb.replace("/thumb/", "/grid/").rsplit(".", 1)[0]
+        for url in (full + ".png", full + ".jpg", full + ".webp", thumb):
+            try:
+                art["cover"] = store_image(url, cache)
+                break
+            except IMAGE_ERRORS:
+                continue
+    return save_selection({"id": None, "name": name, "description": "", "art": art}, cache)
 
 
 def download_image(url: str) -> bytes:
@@ -99,6 +130,23 @@ def download_image(url: str) -> bytes:
         output = io.BytesIO()
         im.convert("RGBA").save(output, "PNG")
     return output.getvalue()
+
+
+def store_image(url: str, cache: Path) -> str:
+    """Download an image into the cache and return its filename, which is its checksum."""
+    data = download_image(url)
+    filename = hashlib.sha256(data).hexdigest() + ".png"
+    atomic(cache / filename, data)
+    return filename
+
+
+def save_selection(result: dict[str, Any], cache: Path) -> dict[str, Any]:
+    """Store imported metadata in the cache and return it with its "selection" ID."""
+    # Immutable selection keeps preview, publication and already-installed revisions consistent.
+    encoded = json.dumps(result, sort_keys=True).encode()
+    selection = hashlib.sha256(encoded).hexdigest()
+    atomic(cache / (selection + ".json"), encoded)
+    return dict(result, selection=selection)
 
 
 def import_game(appid: int, cache: Path) -> dict[str, Any]:
@@ -152,25 +200,13 @@ def import_game(appid: int, cache: Path) -> dict[str, Any]:
     art = {}
     for slot, url in urls.items():
         try:
-            data = download_image(url)
-        except (
-            requests.RequestException,
-            OSError,
-            ValueError,
-            Image.DecompressionBombError,
-        ):
+            art[slot] = store_image(url, cache)
+        except IMAGE_ERRORS:
             continue
-        filename = hashlib.sha256(data).hexdigest() + ".png"
-        atomic(cache / filename, data)
-        art[slot] = filename
     result = {
         "id": appid,
         "name": item["name"],
         "description": item.get("basic_info", {}).get("short_description", ""),
         "art": art,
     }
-    # Immutable selection keeps preview, publication and already-installed revisions consistent.
-    encoded = json.dumps(result, sort_keys=True).encode()
-    selection = hashlib.sha256(encoded).hexdigest()
-    atomic(cache / (selection + ".json"), encoded)
-    return dict(result, selection=selection)
+    return save_selection(result, cache)

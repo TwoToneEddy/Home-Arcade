@@ -55,6 +55,8 @@ LANTERN_DEFAULT: Engine = {
     "version": LANTERN_VERSION,
     "assets": {system: list(asset) for system, asset in ASSETS["lantern"].items()},
 }
+# Artwork that comes with the game itself.
+LANTERN_ART = {"banner": "sce_sys/pic1.png", "icon": "sce_sys/icon0.png"}
 # The program that each system starts, which a usable release must contain.
 LANTERN_PROGRAMS = {"windows": "engine/out/bb-start.exe", "linux": "lantern.sh"}
 # How often the server looks for new releases, and retries any download that failed.

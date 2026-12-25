@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import requests
 import vdf
+from PIL import Image
 from werkzeug.serving import make_server
 
 from homearcade import client, runtimes
@@ -78,7 +79,6 @@ class LibraryWorkflow(unittest.TestCase):
         self.c.install(self.gid, full, report=lambda msg: None)
 
     def test_decky_cover_thumbnail(self):
-        from PIL import Image
         from homearcade.decky import catalog
 
         self.assertFalse(catalog(self.c)["games"][0]["hasCover"])
@@ -434,6 +434,52 @@ class LibraryWorkflow(unittest.TestCase):
             self.assertEqual(fetch().read_bytes(), content)
         other = self.http.app.test_client()
         self.assertEqual(other.get("/api/runtimes/" + sha).status_code, 401)
+
+    def test_artwork_for_a_game_that_is_not_on_steam(self):
+        def png(size):
+            buf = io.BytesIO()
+            Image.new("RGB", size, "navy").save(buf, "PNG")
+            return buf.getvalue()
+
+        (self.source / "sce_sys").mkdir()
+        (self.source / "eboot.bin").write_bytes(b"game")
+        (self.source / "sce_sys/pic1.png").write_bytes(png((192, 108)))
+        (self.source / "sce_sys/icon0.png").write_bytes(png((51, 51)))
+        name = "0" * 32
+        page = (
+            "<title>Tom &amp; Co - SteamGridDB</title>"
+            f'<meta content="https://cdn2.steamgriddb.com/thumb/{name}.jpg">'
+        )
+
+        def get(url, **kwargs):
+            response = requests.Response()
+            body = {
+                "https://www.steamgriddb.com/game/77": page.encode(),
+                "https://store.steampowered.com/api/storesearch/": b'{"items": []}',
+                # The full cover is a JPEG here, so the PNG address must be tried and skipped.
+                f"https://cdn2.steamgriddb.com/grid/{name}.jpg": png((60, 90)),
+            }.get(url)
+            response.status_code = 200 if body else 404
+            response.raw = io.BytesIO(body or b"")
+            return response
+
+        with patch("homearcade.metadata.requests.get", side_effect=get):
+            found = self.admin.get(
+                "/editor/search", query_string={"q": "https://www.steamgriddb.com/game/77"}
+            ).json
+            self.assertEqual(found, [{"grid": 77, "name": "Tom & Co"}])
+            imported = self.admin.post("/editor/import/grid/77", data={"csrf": self.csrf}).json
+        self.assertEqual(imported["name"], "Tom & Co")
+        self.assertEqual(list(imported["art"]), ["cover"])
+        self.form.update(runtime="lantern", exe="", saves="", selection=imported["selection"])
+        self.assertEqual(self.admin.post("/edit/" + self.gid, data=self.form).status_code, 302)
+        g = self.c.api("GET", "/api/games").json()[0]
+        self.assertNotIn("steam_appid", g)
+        self.assertEqual(g["art"]["banner"], "sce_sys/pic1.png")
+        self.assertEqual(g["art"]["icon"], "sce_sys/icon0.png")
+        self.assertTrue(g["art"]["cover"].endswith(imported["art"]["cover"]))
+        self.assertEqual(self.admin.get("/artwork/" + self.gid).status_code, 200)
+        self.assertIn(b"Artwork from SteamGridDB", self.admin.get("/edit/" + self.gid).data)
 
     def test_choose_lantern_version(self):
         (self.source / "eboot.bin").write_bytes(b"game")
@@ -1074,7 +1120,6 @@ class LibraryWorkflow(unittest.TestCase):
         from homearcade.common import write_json
         from homearcade.decky import dispatch
 
-        from PIL import Image
 
         Image.new("RGB", (48, 72), "coral").save(self.source / "cover.png")
         self.form["cover"] = "cover.png"

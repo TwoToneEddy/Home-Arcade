@@ -243,17 +243,17 @@ async function selectGame(item, inferred = false) {
   if (!inferred) automatic = false;
   const id = ++lookupRequest;
   publish.disabled = true;
-  matches.textContent = 'Fetching original Steam artwork…';
+  matches.textContent = item.grid ? 'Fetching artwork from SteamGridDB…' : 'Fetching original Steam artwork…';
   try {
-    const response = await fetch('/editor/import/' + item.id, {method: 'POST', body: new URLSearchParams({csrf: fields.csrf.value})});
+    const response = await fetch('/editor/import/' + (item.grid ? 'grid/' + item.grid : item.id), {method: 'POST', body: new URLSearchParams({csrf: fields.csrf.value})});
     const game = await response.json();
     if (!response.ok) throw new Error(game.error);
     if (id !== lookupRequest) return;
     fields.name.value = game.name;
-    fields.description.value = game.description;
+    if (game.description || !item.grid) fields.description.value = game.description;
     fields.selection.value = game.selection;
     const slots = Object.entries(game.art);
-    preview.replaceChildren(element('p', slots.length ? 'Original Steam artwork · App ' + game.id : 'No original artwork available. Title artwork will be used.'));
+    preview.replaceChildren(element('p', slots.length ? (item.grid ? 'Artwork from SteamGridDB' : 'Original Steam artwork · App ' + game.id) : 'No original artwork available. Title artwork will be used.'));
     for (const [slot, file] of slots) {
       const image = element('img');
       image.src = '/editor/art/' + file;
@@ -261,13 +261,14 @@ async function selectGame(item, inferred = false) {
       preview.append(image);
     }
     const grid = element('a', 'View on SteamGridDB ↗');
-    grid.href = 'https://www.steamgriddb.com/steam/' + game.id;
+    grid.href = 'https://www.steamgriddb.com/' + (item.grid ? 'game/' + item.grid : 'steam/' + game.id);
     grid.target = '_blank';
     grid.rel = 'noopener';
     preview.append(grid);
     clearArt.hidden = false;
     matches.textContent = slots.length
       ? game.name + ' · Imported ' + slots.map(([slot]) => slot).join(', ') + '.'
+        + (item.grid ? ' This game is not on Steam, so only its cover is available.' : '')
       : game.name + ' · No original assets were available. Publish to use generated title artwork.';
     if (inferred) {
       matches.replaceChildren(element('p', 'Matched from filename · ' + game.name),
@@ -319,6 +320,10 @@ async function searchGames(terms) {
   }
 }
 document.querySelector('#search').onclick = () => searchGames();
+// Lantern Engine only runs Bloodborne, which is not on Steam, so fill in its details directly.
+runtime.addEventListener('change', () => {
+  if (runtime.value === 'lantern' && !fields.selection.value) selectGame({grid: 5246746});
+});
 lookup.addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); searchGames(); }
 });
